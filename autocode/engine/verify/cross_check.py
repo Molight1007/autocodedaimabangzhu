@@ -152,11 +152,3 @@ def source_of_truth_for(layer: str, *, impls: int) -> str:
         return SOURCE_SAMPLE
     return SOURCE_REFERENCE
 
-
-def summarize_layers(rows: Iterable[Mapping[str, object]]) -> Dict[str, int]:
-    """按 layer 统计条数，供 prepare 报告与验收输出。"""
-    counts: Dict[str, int] = {}
-    for row in rows:
-        key = str(row.get("layer") or "?")
-        counts[key] = counts.get(key, 0) + 1
-    return counts

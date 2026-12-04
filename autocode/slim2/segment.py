@@ -401,11 +401,6 @@ def number_lines(lines: Sequence[str]) -> str:
     return "\n".join(f"{index:0{width}d}| {line}" for index, line in enumerate(lines, start=1))
 
 
-def slice_lines(lines: Sequence[str], start: int, end: int) -> str:
-    """行号是 1-based 闭区间；越界部分自动裁掉。"""
-    left = max(0, int(start) - 1)
-    right = min(len(lines), int(end))
-    return "\n".join(lines[left:right]).strip("\n")
 
 
 def extract_samples(statement: str) -> List[Dict[str, Any]]:

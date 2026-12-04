@@ -563,17 +563,6 @@ def _anchor_line(
     return anchor
 
 
-def _from_word(raw: bytes, suffix: str = "") -> str:
-    """Word 容器按文件头判，不按后缀：改名比另存为常见。"""
-    if raw[:4] == _ZIP_MAGIC:
-        return _from_docx(raw)
-    if raw[:8] == _OLE2_MAGIC:
-        return _from_office(raw, suffix)
-    raise FileError(
-        "这看起来是二进制文件（.doc/.xls 等旧格式）或已损坏，"
-        "请用 Word / WPS 另存为 .docx 再传，或先导出成 PDF",
-        "BINARY_FILE",
-    )
 
 
 def render_pdf_pages(raw: bytes, limit: int = 4, dpi: int = 150) -> List[bytes]:

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..engine.runner import (
     LANG_CPP,
@@ -171,14 +171,6 @@ def hint_quality_issue(content: str) -> Optional[str]:
     return ",".join(dict.fromkeys(hits)) if hits else None
 
 
-def time_limit_for(time_limits_ms: Dict[str, Any], lang: str) -> int:
-    """取该语言的时限；python 按 ×4 放宽（设计 §6 时间限制分语言）。"""
-    base = int(time_limits_ms.get("c") or time_limits_ms.get("cpp") or 1000)
-    if normalize_lang(lang) == LANG_PYTHON:
-        return int(time_limits_ms.get("python") or base * PYTHON_SCALE_FACTOR)
-    if normalize_lang(lang) == LANG_CPP:
-        return int(time_limits_ms.get("cpp") or base)
-    return int(time_limits_ms.get("c") or base)
 
 
 def run_solution(
@@ -287,13 +279,3 @@ def failure_hint(
             )
     return "\n".join(lines)
 
-
-def iter_case_payload(cases: Iterable[Dict[str, Any]]) -> List[Dict[str, str]]:
-    """只保留 id/input/expected 三个字段（喂给执行层，避免多余字段漏进去）。"""
-    payload: List[Dict[str, str]] = []
-    for case in cases:
-        item = {"id": str(case.get("id")), "input": str(case.get("input") or "")}
-        if case.get("expected") is not None:
-            item["expected"] = str(case.get("expected"))
-        payload.append(item)
-    return payload

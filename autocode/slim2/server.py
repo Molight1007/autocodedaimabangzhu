@@ -235,9 +235,6 @@ class Handler(BaseHTTPRequestHandler):
             f"你今天的模型调用额度已用完（每人每天 {config.daily_call_cap()} 次），请明天再试",
         )
 
-    def _llm_config(self):
-        """当前登录账号自己的模型凭据；没配返回 None。"""
-        return user_llm.config_for(_db(), self._user())
 
     def _no_key(self) -> None:
         self._fail(

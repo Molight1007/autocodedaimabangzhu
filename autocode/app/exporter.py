@@ -62,14 +62,6 @@ def safe_filename_part(text: str) -> str:
     return (keep or "problem")[:40]
 
 
-def next_version(db: Database, problem_id: int) -> int:
-    """只读预览用（不要拿它去写库；真正的版本号在事务内分配）。"""
-    current = db.query_scalar(
-        "SELECT COALESCE(MAX(version), 0) FROM export_history WHERE problem_id=?", (problem_id,), 0
-    )
-    return int(current or 0) + 1
-
-
 def export_problem(problem_id: int, *, db: Optional[Database] = None) -> Dict[str, Any]:
     """打 zip 包并写历史；返回 `{ok,path,filename,bytes,cases,version}`。"""
     database = db or get_db()

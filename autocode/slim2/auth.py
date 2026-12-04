@@ -392,9 +392,3 @@ class LoginLimiter:
             self._ip_fails.pop(ip, None)
             self._ip_locked.pop(ip, None)
 
-
-def active_sessions(db: Any) -> List[Dict[str, Any]]:
-    rows = db.query_all(
-        "SELECT user, ip, created_at, last_seen, expires_at FROM sessions ORDER BY created_at DESC"
-    )
-    return [dict(row) for row in rows]

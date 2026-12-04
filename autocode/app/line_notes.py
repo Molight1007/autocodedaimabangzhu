@@ -156,10 +156,3 @@ def generate(service: Any, problem: Dict[str, Any], spec: Dict[str, Any], refs: 
         service._note(f"已为 {done} 种解法生成逐行代码解析")
     return done
 
-
-def method_names(refs: Dict[str, Any]) -> List[str]:
-    """UI/测试用的方法清单（与生成顺序一致）。"""
-    return [
-        str(getattr(a, "approach", "") or "未标注方法")
-        for a in sorted(refs.values(), key=lambda a: RANK.get(str(getattr(a, "role", "")), 5))
-    ]

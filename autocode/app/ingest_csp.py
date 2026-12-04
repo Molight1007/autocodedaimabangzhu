@@ -432,54 +432,12 @@ def _detect_numbering(blocks: Sequence[Tuple[int, str, List[str]]]) -> bool:
 
 
 
-def _strip_merged_line_number(sample: Sample) -> bool:
-    """修复 PDF 把"行号1 + 首行数据"压成一行的情况。
-
-    判据：同一样例的输入与输出都以 `1 ` 开头，且输入至少 4 个 token。
-    单独看输入会误伤 n=1 的合法数据，输入+输出同时以 1 开头才动手。
-    """
-    inp = (sample.input_text or "").strip()
-    out = (sample.output_text or "").strip()
-    in_tokens = inp.split()
-    out_tokens = out.split()
-    if len(in_tokens) < 3 or len(out_tokens) < 2:
-        return False
-    if in_tokens[0] != "1" or out_tokens[0] != "1":
-        return False
-    sample.input_text = _join_block(["\n".join(in_tokens[1:])])
-    sample.output_text = _join_block(["\n".join(out_tokens[1:])])
-    return True
 
 
 
 
-def restore_single_array_lines(text: str) -> str:
-    """还原 "n / n个数" 被压成 "n 2 a1 ... an"（2 是行号）。"""
-    tokens = str(text or "").split()
-    if len(tokens) < 3 or not tokens[0].isdigit():
-        return text
-    n = int(tokens[0])
-    if tokens[1] != "2" or len(tokens) != n + 2:
-        return text
-    return f"{n}\n" + " ".join(tokens[2:]) + "\n"
 
 
-def restore_two_array_lines(text: str) -> str:
-    """还原 "n m / n个词 / m个词" 被 PDF 压成一行且混入行号 2、3 的样例。"""
-    tokens = str(text or "").split()
-    if len(tokens) >= 3 and tokens[0] == "1" and tokens[1].isdigit():
-        tokens = tokens[1:]
-    if len(tokens) < 4 or not tokens[0].isdigit() or not tokens[1].isdigit():
-        return text
-    n, m = int(tokens[0]), int(tokens[1])
-    rest = tokens[2:]
-    if len(rest) < n + m + 2 or rest[0] != "2" or rest[1 + n] != "3":
-        return text
-    first = rest[1 : 1 + n]
-    second = rest[2 + n : 2 + n + m]
-    if len(first) != n or len(second) != m:
-        return text
-    return f"{n} {m}\n" + " ".join(first) + "\n" + " ".join(second) + "\n"
 
 
 def parse_samples(

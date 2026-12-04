@@ -170,36 +170,6 @@ def required_keys(spec: Mapping[str, Any]) -> Set[str]:
     return names - _nested_field_names(spec.get("input_grammar"))
 
 
-def _unused_grammar_keys(spec: Mapping[str, Any]) -> Set[str]:
-    names: Set[str] = set()
-    try:
-        nodes = grammar.normalize_grammar(spec.get("input_grammar") or [])
-    except grammar.GrammarError:
-        return names
-    for node in nodes:
-        kind = str(node.get("kind") or "").strip().lower()
-        if kind == "scalar":
-            name = str(node.get("name") or "").strip()
-            if name:
-                names.add(name)
-        elif kind == "repeat":
-            elem = node.get("elem") or {}
-            if str(elem.get("kind") or "").strip().lower() == "record":
-                for field in elem.get("fields") or []:
-                    fname = str(field.get("name") or (field.get("elem") or {}).get("name") or "").strip()
-                    if fname:
-                        names.add(fname)
-            else:
-                name = str(elem.get("name") or node.get("name") or "").strip()
-                if name:
-                    names.add(name)
-        elif kind == "matrix":
-            name = str(node.get("name") or "").strip()
-            if name:
-                names.add(name)
-    return names
-
-
 def check_samples(
     code: str,
     samples: List[Dict[str, str]],
