@@ -43,6 +43,12 @@ MAX_REPAIRED_STATEMENT_CHARS = 20_000
 #: 真正的天花板不是这里，而是 D2 一次能写出的 JSON 长度（见 MAX_BATCH_INPUT_CHARS）。
 MAX_INPUT_CHARS = 128_000
 MAX_INPUT_LINES = 20_000
+#: D2 生成数据的单条上限，与提示词里写的"每条 input ≤20000 字符、≤2000 行"一致。
+#: 之前直接沿用 128_000 的全局上限：模型把 stress 写成 5 万字符时单条能过，
+#: 但整批会超过 192 KB 总量 → 整批作废、白跑两轮（p14 实测发生过）。
+#: 按单条拦下只丢这一条，剩下的仍能入库。
+MAX_CASE_INPUT_CHARS = 20_000
+MAX_CASE_INPUT_LINES = 2_000
 #: 单条期望输出上限（代码执行结果）。超长的多半是程序打错或死循环，丢弃该条。
 MAX_OUTPUT_CHARS = 128_000
 #: 单批输入总字符上限。D2 预算 131072 tokens，192 KB 数字文本约 64k tokens，
@@ -183,3 +189,89 @@ def require_samples() -> bool:
     if raw in ("0", "false", "no", "off"):
         return False
     return REQUIRE_SAMPLES
+
+
+#: 送复核的单条输入上限：超过它，模型手算必然算不准（实测 5000 个数的数组
+#: 只会回 uncertain），送复核既花钱又不产生信息。
+REVIEW_MAX_INPUT_CHARS = 3000
+
+
+def review_all() -> bool:
+    """是否全量复核（含 stress 与大输入）。默认 False：跳过它们。"""
+    raw = str(os.environ.get("AUTOCODE_SLIM2_REVIEW_ALL") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def worth_reviewing(layer: str, size: int) -> bool:
+    """这条数据值不值得送 LLM 复核。
+
+    stress 层压的是性能与溢出，答案由参考解**真跑**得出——代码能跑通本身就证明
+    输入合法、答案算得出；把上万字符的输入再发给模型手算一遍，只会得到 uncertain。
+    """
+    if review_all():
+        return True
+    return layer != "stress" and size <= REVIEW_MAX_INPUT_CHARS
+
+
+def review_sample() -> float:
+    """独立复核的抽样比例（0~1，默认 1.0 全量）。
+
+    小于 1 时，未抽中的条目不做 LLM 复核，只保留"代码执行"这一条证据
+    （信任等级 reference_only）。抽中的条目行为完全不变。
+    """
+    raw = str(os.environ.get("AUTOCODE_SLIM2_REVIEW_SAMPLE") or "").strip()
+    try:
+        value = float(raw) if raw else 1.0
+    except ValueError:
+        return 1.0
+    return min(1.0, max(0.0, value))
+
+
+def thinking_mode() -> str:
+    """D2/D3 思考模式的覆盖值：`default` / `disabled`，未设置时返回空串。
+
+    空串表示"各阶段用自己 StageSpec 里的取值"（D2-G 与 D3 关，D2 逐条模式开）。
+    设了环境变量就同时覆盖这几段；切题、教学等阶段不受影响。
+    """
+    raw = str(os.environ.get("AUTOCODE_SLIM2_THINKING") or "").strip().lower()
+    return raw if raw in ("default", "disabled") else ""
+
+
+def thinking_reference() -> str:
+    """D1R 的思考模式覆盖：默认 `disabled`，设 `AUTOCODE_SLIM2_THINKING_REFERENCE=default` 开回。
+
+    单独一个开关而不是复用 `AUTOCODE_SLIM2_THINKING`：那个是 D2/D3 的口径，
+    两者关思考的理由不同（D1R 写代码、D2 写生成器、D3 逐条对账），不该互相牵连。
+    """
+    raw = str(os.environ.get("AUTOCODE_SLIM2_THINKING_REFERENCE") or "").strip().lower()
+    return raw if raw in ("default", "disabled") else ""
+
+
+def dataset_mode() -> str:
+    """D2 的产出方式：`generator`（默认，模型写生成器代码）或 `direct`（逐条吐数据）。
+
+    generator 只影响"先试哪条路"：生成器写坏、跑不出合格的条数时，会自动回退到
+    direct 重跑同一轮，所以一道题不会因为生成器不可用而整题失败。
+    实测 4 道题：D2 输出上限从 91k 压到 12.4k、条数 +10%~36%、单条成本更低。
+    """
+    raw = str(os.environ.get("AUTOCODE_SLIM2_DATASET_MODE") or "").strip().lower()
+    return raw if raw in ("direct", "generator") else "generator"
+
+
+#: 双实现对拍：D1R 再写一份思路不同的代码，两份跑同一批输入比对（默认开）。
+CROSS_CODE = True
+
+
+def cross_code() -> bool:
+    """是否用"第二份实现"做交叉验证，替代全量 D3 手算复核。
+
+    开（默认）：D1R 多花一次调用（约 +0.002 元），换来整批数据都有第二条
+    机器证据；只有两份结果不同的少数条目才送 LLM 复核。
+    关：回到"一份代码 + D3 全量手算"，用于对照实验。
+    """
+    raw = str(os.environ.get("AUTOCODE_SLIM2_CROSS_CODE") or "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    return CROSS_CODE

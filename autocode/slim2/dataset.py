@@ -1,15 +1,13 @@
-"""D1R 代码答案 → D2 数据设计 → 执行 → D3 复核 → 版本化入库。
+"""D1R 代码答案 → D2 数据设计 → 执行 → 双实现对拍/复核 → 版本化入库。
 
-为什么答案不再由 D2 口算：
-- 大数、取模、浮点、边界下标是口算的固有短板，两轮 LLM 会一起犯同样的错；
-- "期望输出必须闭式可算"把压力层锁死在很小的数据上；
-- 题面没有样例时，旧实现连代码都不跑，答案只剩 LLM 口算一条证据。
+为什么答案不再由 D2 口算：大数、取模、浮点、边界下标是口算的固有短板，
+两轮 LLM 会一起犯同样的错；"期望输出必须闭式可算"还会把压力层锁死在很小的数据上。
 
 现在的分工：
 - LLM 写代码答案（题目 + 可选样例），它负责"算对"；
 - LLM 设计 I/O 契约与分层输入（能看到代码答案，契约必须与代码的读入一致）；
 - 代码逐条执行，stdout 直接作为期望输出；
-- D3 独立复核再算一遍，作为第二证据。
+- 第二份实现跑同一批输入做对拍，只有两份结果不同的条目才送 D3 手算。
 
 样例是可选锚：有就必须全过（否则重写一次代码），没有就标 `anchored=False` 照常跑。
 """
@@ -18,23 +16,22 @@ from __future__ import annotations
 
 import hashlib
 import json
-import random
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import config, io_spec, reference, repair, segment
+from . import case_gen, config, io_spec, reference, repair, review, segment
 from .errors import StageFailure
 from .llm_stage import StageError, StageRunner
-from .stages import DATASET, DATASET_REVIEW
+from .stages import DATASET, DATASET_GEN, DATASET_REVIEW
 from .validators import (
     LAYER_FLOORS,
     check_dataset,
-    check_dataset_review,
     input_hash,
     judge_supported,
     layer_stats,
     normalize_input,
     normalize_output,
+    output_warning,
     summarize_reviews,
 )
 
@@ -52,26 +49,6 @@ def _loads(raw: Any, default: Any) -> Any:
 
 def _dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
-
-
-def _chunk_items(
-    items: Sequence[Dict[str, Any]], *,
-    max_chars: int = config.REVIEW_MAX_CHARS, max_items: int = 20,
-) -> List[List[Dict[str, Any]]]:
-    """把待复核条目切成若干批：单批不超过 40 KB / 20 条。"""
-    chunks: List[List[Dict[str, Any]]] = []
-    current: List[Dict[str, Any]] = []
-    size = 0
-    for item in items:
-        length = len(str(item.get("input", ""))) + len(str(item.get("expected_output", ""))) + 80
-        if current and (size + length > max_chars or len(current) >= max_items):
-            chunks.append(current)
-            current, size = [], 0
-        current.append(item)
-        size += length
-    if current:
-        chunks.append(current)
-    return chunks
 
 
 # ── 用户消息拼装 ────────────────────────────────────────────────────────────
@@ -148,30 +125,6 @@ def build_dataset_user(
     return "\n".join(parts)
 
 
-def build_review_user(
-    problem: Any,
-    samples: Sequence[Dict[str, Any]],
-    items: Sequence[Dict[str, Any]],
-) -> str:
-    parts = _problem_block(problem, samples)
-    parts += [
-        "",
-        "<待复核数据>",
-        "（expected_output 是参考解在评测机上真实跑出来的，不是生成者写的；仍请独立计算）",
-    ]
-    for item in items:
-        parts += [
-            f"[index={item['index']}] [layer={item['layer']}]",
-            "input:",
-            str(item["input"]).rstrip("\n"),
-            "expected_output:",
-            str(item["expected_output"]).rstrip("\n"),
-            "[/index]",
-        ]
-    parts.append("</待复核数据>")
-    return "\n".join(parts)
-
-
 def build_reference_user(
     problem: Any, samples: Sequence[Dict[str, Any]], failure: str = ""
 ) -> str:
@@ -186,14 +139,41 @@ def build_reference_user(
     return "\n".join(parts)
 
 
+def build_second_user(
+    problem: Any, samples: Sequence[Dict[str, Any]], first_code: str
+) -> str:
+    """D1R-2 的输入：题目 + 第一份代码 + "换一种思路"的要求。
+
+    为什么要把第一份贴进去：模型没有上一轮的上下文，不看代码就只能凭直觉再写一遍，
+    很可能写出同一个算法（连变量名都差不多），对拍就退化成"同一份代码跑两次"。
+    """
+    parts = _problem_block(problem, samples)
+    parts += [
+        "<第一份实现>",
+        str(first_code or "").rstrip(),
+        "</第一份实现>",
+        "<第二份实现要求>",
+        "请再写一份独立实现，唯一目的是交叉验证第一份的结果：",
+        "- 换一种算法思路（第一份用动态规划，你就用记忆化搜索或贪心加暴力校验；",
+        "  第一份用并查集，你就用 DFS/BFS），不要只改变量名或拆函数；",
+        "- 输入输出格式必须与第一份完全一致：同样的分隔符、同样的换行、同样的精度；",
+        "- 同样要撑住最坏数据规模（单条最多 5000 个元素），不能靠指数级搜索硬扛；",
+        "- 不要引用第一份的代码，也不要试图「修正」它——两份错在同一处时对拍发现不了，",
+        "  所以请当成一份你从没见过的题来写。",
+        "</第二份实现要求>",
+    ]
+    return "\n".join(parts)
+
+
 # ── 主流程 ──────────────────────────────────────────────────────────────────
-def run_dataset(
-    db: Any,
-    problem_id: int,
-    runner: StageRunner,
-    *,
-    progress: Callable[[str], None] = lambda _stage: None,
-) -> Dict[str, Any]:
+def _load_context(
+    db: Any, problem_id: int, runner: StageRunner, progress: Callable[[str], None],
+) -> Tuple[Any, Dict[str, Any], List[Dict[str, Any]], str, str, List[Dict[str, Any]]]:
+    """读题 + 必要时补题面 + 定契约/样例/判定口径。
+
+    返回 `(题目行, 契约, 样例, 判定方式, 容差, 已有数据)`。
+    这一步不生成任何数据，失败就直接抛：拿不到的题不该进生成循环白烧调用。
+    """
     raw = db.query_one("SELECT * FROM problems WHERE id=?", (int(problem_id),))
     if raw is None:
         raise StageFailure("input", "题目不存在")
@@ -229,7 +209,19 @@ def run_dataset(
             (int(problem_id),),
         )
     ]
+    return raw, contract, samples, judge_type, tolerance, existing
 
+
+def run_dataset(
+    db: Any,
+    problem_id: int,
+    runner: StageRunner,
+    *,
+    progress: Callable[[str], None] = lambda _stage: None,
+) -> Dict[str, Any]:
+    raw, contract, samples, judge_type, tolerance, existing = _load_context(
+        db, problem_id, runner, progress
+    )
     version = int(raw["dataset_version"] or 0) + 1
     feedback: List[str] = []
     last_error = ""
@@ -239,6 +231,18 @@ def run_dataset(
     # 避免重复生成换一套输入格式（同一个程序喂不进两版数据）。
     progress("代码答案")
     prepared = _write_code(runner, problem, samples, judge_type, tolerance)
+    # 第二份实现：只看题面、不看数据，用来给整批答案加一条独立的机器证据。
+    # 写坏了不算错——退回"一份代码 + D3 手算"的旧路径，整题不受影响。
+    second: Optional[reference.Prepared] = None
+    if config.cross_code():
+        progress("第二份实现")
+        second = _ask_code(
+            runner, build_second_user(problem, samples, prepared.result.code),
+            samples, judge_type, tolerance,
+        )
+        if not second.result.engaged:
+            reference.release_program(second.program)
+            second = None
     try:
         for attempt in (1, 2):
             progress("数据生成" if attempt == 1 else "重试生成")
@@ -268,6 +272,14 @@ def run_dataset(
                     prepared.result.contract_passed = len(new_samples)
                     prepared.result.contract_total = len(new_samples)
                 samples = new_samples
+                if second is not None and reference.check_samples(
+                    second, new_samples, judge_type, tolerance
+                ):
+                    # 第二份读不懂改写后的样例：它对格式的理解与契约不一致，
+                    # 拿它做对拍只会得到"全不一致"，不如早点放弃。
+                    reference.release_program(second.program)
+                    second = None
+                    draft.warnings.append("第二份实现读不懂契约改写后的样例，本轮按单份处理")
 
             input_chars = sum(len(str(item.get("input") or "")) for item in draft.items)
             if input_chars > config.MAX_BATCH_INPUT_CHARS:
@@ -301,15 +313,15 @@ def run_dataset(
                 ]
                 last_error = feedback[0]
                 continue
-            warn = _output_warning(executed)
+            warn = output_warning(executed)
             if warn:
                 draft.warnings.append(warn)
 
             progress("数据复核")
-            review_items = _review_executed(
-                runner, problem, samples, executed, judge_type, tolerance, attempt
+            review_items, verdicts, cross = _second_evidence(
+                runner, problem, samples, executed, second,
+                judge_type=judge_type, tolerance=tolerance, attempt=attempt, draft=draft,
             )
-            verdicts = {item["index"]: item for item in review_items}
             accepted, rejected, decisions = reference.decide_cases(
                 executed, verdicts, prepared.result, judge_type, tolerance
             )
@@ -330,54 +342,48 @@ def run_dataset(
                 dropped=len(dropped),
                 model=runner.last_model or "unknown",
                 calls=runner.calls, tokens=runner.tokens,
+                cross=cross.to_dict() if cross is not None else None,
+                second_code=(second.result.code if second is not None else ""),
             )
         raise StageFailure("dataset", last_error or "两轮生成都没有达到入库条件")
     finally:
         reference.release_program(prepared.program)
+        if second is not None:
+            reference.release_program(second.program)
 
 
-def _review_executed(
-    runner: StageRunner, problem: Any, samples: Sequence[Dict[str, Any]],
-    executed: Sequence[Dict[str, Any]], judge_type: str, tolerance: str, attempt: int,
-) -> List[Dict[str, Any]]:
-    """把执行后的条目分块送 D3 独立复核。
+def _second_evidence(
+    runner: StageRunner,
+    problem: Any,
+    samples: Sequence[Dict[str, Any]],
+    executed: Sequence[Dict[str, Any]],
+    second: Optional[reference.Prepared],
+    *,
+    judge_type: str,
+    tolerance: str,
+    attempt: int,
+    draft: Any,
+) -> Tuple[List[Dict[str, Any]], Dict[int, Dict[str, Any]], Optional[reference.CrossRun]]:
+    """执行之后的第二证据：双实现对拍优先，只有冲突条目才送 D3 手算。
 
-    顺序打乱、index 保留原位置：复核员只看到"输入 + 代码跑出的输出"，
-    看不到生成理由，也看不到代码答案。
+    返回 `(复核记录, verdict 表, 对拍结论)`；结论为 None 说明这轮只有 D3 一条证据。
     """
-    order = list(range(len(executed)))
-    random.Random(int(problem["id"]) * 100 + attempt).shuffle(order)
-    review_input = [
-        {
-            "index": index,
-            "layer": executed[index]["layer"],
-            "input": executed[index]["input"],
-            "expected_output": executed[index]["expected_output"],
-        }
-        for index in order
-    ]
-    review_items: List[Dict[str, Any]] = []
-    last_error = ""
-    for chunk in _chunk_items(review_input):
-        chunk_ok = False
-        for _review_attempt in (1, 2):
-            try:
-                payload = runner.call(
-                    DATASET_REVIEW,
-                    build_review_user(problem, samples, chunk),
-                    attempt=attempt,
-                )
-            except StageError as exc:
-                raise StageFailure("dataset_review", f"复核不可用：{exc}") from exc
-            review = check_dataset_review(payload, chunk, judge_type, tolerance)
-            if review.ok:
-                review_items.extend(review.items)
-                chunk_ok = True
-                break
-            last_error = "；".join(review.fatal)
-        if not chunk_ok:
-            raise StageFailure("dataset_review", f"复核结果不可用：{last_error}")
-    return review_items
+    cross = reference.cross_run(second, executed, judge_type, tolerance) if second else None
+    if cross is not None and cross.ratio < reference.CROSS_MIN_AGREE:  # 读错格式/题意就退回单份
+        draft.warnings.append(
+            f"第二份实现只有 {cross.ratio:.0%} 条与执行结果一致，本轮按单份处理"
+        )
+        cross = None
+    reviewed = review.run(
+        runner, "\n".join(_problem_block(problem, samples)), executed,
+        judge_type=judge_type, tolerance=tolerance, attempt=attempt,
+        seed=int(problem["id"]) * 100 + attempt,
+        # 全部一致时传空列表：一条都不复核（None 才是"按默认策略选条"）
+        indexes=(cross.differ if cross is not None else None),
+    )
+    if cross is not None:
+        return reviewed, cross.verdicts(reviewed), cross
+    return reviewed, {item["index"]: item for item in reviewed}, None
 
 
 def _write_code(
@@ -425,14 +431,26 @@ def _draft_cases(
 ) -> Tuple[Any, Dict[str, Any]]:
     """跑一次 D2，产出 `(数据草案, 契约)`。
 
-    两道门槛顺序固定：**先契约后输入**。契约不成立，这一批数据全部作废——
-    拿不到"程序怎么读"的确定答案时，任何"看起来对"的输入都无法证明能被评测机读进去。
+    两道门槛顺序固定：**先契约后输入**。契约不成立，这一批数据全部作废。
+
+    `dataset_mode()=="generator"` 时先让模型写生成器、由代码造数据；生成器写坏就
+    在同一轮退回逐条模式重跑，不让一道题因生成器不可用而整题失败。
     """
     user = build_dataset_user(problem, samples, code, feedback, existing)
-    try:
-        payload = runner.call(DATASET, user, attempt=attempt)
-    except StageError as exc:
-        raise StageFailure("dataset", str(exc)) from exc
+    payload = None
+    if config.dataset_mode() == "generator":
+        try:
+            gen = runner.call(DATASET_GEN, user, attempt=attempt)
+            # 构造 cases 会抛 GeneratorError；payload 必须等它成功才赋值，否则回退分支进不去
+            payload = dict(gen, cases=case_gen.build_cases(gen, config.MIN_CASES))
+        except (StageError, case_gen.GeneratorError) as exc:
+            note = f"生成器不可用：{exc}；改为直接给数据"
+            user = build_dataset_user(problem, samples, code, list(feedback) + [note], existing)
+    if payload is None:
+        try:
+            payload = runner.call(DATASET, user, attempt=attempt)
+        except StageError as exc:
+            raise StageFailure("dataset", str(exc)) from exc
 
     contract = io_spec.check_contract(payload, samples)
     if not contract.ok:
@@ -470,20 +488,6 @@ def _enforce_contract(draft: Any, io: Dict[str, Any]) -> None:
     draft.items = kept
     if dropped and len(kept) < config.MIN_CASES:
         draft.fail(f"符合契约的只有 {len(kept)} 条（剔除 {dropped} 条），少于下限 {config.MIN_CASES}")
-
-
-def _output_warning(items: Sequence[Dict[str, Any]]) -> str:
-    """执行完才能看输出多样性：同一答案占一半以上时提示区分度偏低。"""
-    counts: Dict[str, int] = {}
-    for item in items:
-        key = str(item.get("expected_output") or "")
-        counts[key] = counts.get(key, 0) + 1
-    if not counts:
-        return ""
-    top = max(counts.values())
-    if top * 2 > len(items):
-        return f"单一输出出现 {top}/{len(items)} 次（超过一半），区分度偏低"
-    return ""
 
 
 def _with_contract(problem: Any, contract: Dict[str, Any]) -> Dict[str, Any]:
@@ -544,6 +548,8 @@ def _store(
     model: str,
     calls: int,
     tokens: int,
+    cross: Optional[Dict[str, Any]] = None,
+    second_code: str = "",
 ) -> Dict[str, Any]:
     problem_id = int(problem["id"])
     plan = draft.payload.get("plan") or {}
@@ -582,25 +588,26 @@ def _store(
             "rejected": len(rejected),
             "layers": layer_stats(inserted),
             "reviews": summarize_reviews(reviews),
-            # 执行验证：代码答案在评测机上逐条跑过，stdout 就是期望输出
             "run_verification": {
                 "engaged": bool(ref.engaged),
-                # 锚定＝代码答案在题面样例上全过。没有样例就没有锚点，
-                # 但代码照样执行；两个字段分开记，界面才能说清"差在哪"
+                # 锚定＝在题面样例上全过；没样例就没有锚，但代码照样执行
                 "anchored": bool(ref.anchored),
                 "samples": f"{ref.samples_passed}/{ref.samples_total}" if ref.samples_total else "0/0",
-                # 题面无样例时，代码答案改为跑"按契约重写"的样例；单独记，不混进 anchored
-                "contract_samples": (
-                    f"{ref.contract_passed}/{ref.contract_total}" if ref.contract_total else ""
-                ),
+                # 题面无样例时改为跑"按契约重写"的样例；单独记，不混进 anchored
+                "contract_samples": f"{ref.contract_passed}/{ref.contract_total}" if ref.contract_total else "",
                 "reason": ref.reason[:200],
                 "verdicts": ref.counts(),
                 "executed": len(executed_items),
                 "dropped": int(dropped),
                 "conflicts_kept": int(ref.conflicts_kept),
-                # 代码答案必须留档：事后要能拿它把每条数据重算一遍，否则"验证过"无法复核
+                # 双实现对拍：一致/不同/跑不动各多少条。空表示这轮只跑了一份实现
+                "cross": cross or {},
+                # 代码答案必须留档：事后要能拿它把每条数据重算一遍，否则"验证过"无法复核。
+                # 第二份同理——只记"dual_run"却不留代码，事后无法判断它是否真的换了思路。
                 "code_hash": hashlib.sha256(ref.code.encode("utf-8")).hexdigest()[:16] if ref.code else "",
                 "code": ref.code,
+                "code2_hash": hashlib.sha256(second_code.encode()).hexdigest()[:16] if second_code else "",
+                "code2": second_code,
             },
             "model": model,
             "prompt_version": DATASET.version,
@@ -744,7 +751,8 @@ def _write_cases(
     inserted: List[Dict[str, Any]] = []
     skipped = 0
     for index, item in enumerate(items):
-        verdict = verdicts[index]
+        # 对拍条目可能根本没调模型：记录里要如实写 reviewer，不能冒充 LLM 复核。
+        verdict = verdicts.get(index) or {"verdict": "unreviewed", "reason": "本条未抽样复核"}
         decision = decisions[index]
         active = decision["action"] != "reject"
         cursor = conn.execute(
@@ -777,11 +785,11 @@ def _write_cases(
             " VALUES(?,?,?,?,?,?,?)",
             (
                 int(cursor.lastrowid),
-                model,
+                str(verdict.get("reviewer") or model),
                 verdict["verdict"],
                 str(verdict.get("reason") or decision["note"])[:300],
                 verdict.get("recomputed_output") or None,
-                DATASET_REVIEW.version,
+                str(verdict.get("prompt_version") or DATASET_REVIEW.version),
                 now,
             ),
         )

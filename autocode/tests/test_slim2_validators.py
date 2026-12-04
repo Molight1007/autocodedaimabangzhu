@@ -146,19 +146,33 @@ class TestDatasetClean(unittest.TestCase):
         self.assertIn("3\n1 2 3\n", [item["input"] for item in draft.items])
 
     def test_oversize_input_is_dropped(self) -> None:
-        """单条输入上限 20 KB：放宽了，但仍然要有上限。"""
-        data = "1 " * (v.MAX_INPUT_CHARS // 2 + 1)  # 刚好超过当前上限
+        """单条上限 20 KB，与提示词写的一致；超了只丢这一条。"""
+        from autocode.slim2 import config
+
+        data = "1 " * (config.MAX_CASE_INPUT_CHARS // 2 + 1)  # 刚好超过当前上限
         draft = _clean(_payload(cases=[_case("typical", data, "", "覆盖大输入")]))
         self.assertFalse(draft.ok)
-        self.assertIn(str(v.MAX_INPUT_CHARS), "；".join(draft.warnings + draft.fatal))
+        self.assertIn(str(config.MAX_CASE_INPUT_CHARS), "；".join(draft.warnings + draft.fatal))
 
     def test_too_many_lines_is_dropped(self) -> None:
         from autocode.slim2 import config
 
-        data = "1\n" * (config.MAX_INPUT_LINES + 1)  # 行数超、字符数没超
+        data = "1\n" * (config.MAX_CASE_INPUT_LINES + 1)  # 行数超、字符数没超
         draft = _clean(_payload(cases=[_case("typical", data, "", "覆盖多行")]))
         self.assertFalse(draft.ok)
         self.assertIn("行", "；".join(draft.warnings + draft.fatal))
+
+    def test_oversize_case_does_not_kill_batch(self) -> None:
+        """一条 stress 超限只丢它自己：整批作废会白跑两轮（p14 实测踩过）。"""
+        from autocode.slim2 import config
+
+        big = "1 " * (config.MAX_CASE_INPUT_CHARS // 2 + 1)
+        draft = _clean(_payload(cases=[
+            _case("stress", big, "", "压力层超限"),
+            _case("typical", "3\n1 2 3\n", "3\n", "正常一条"),
+        ]))
+        self.assertTrue(draft.ok, str(draft.fatal))
+        self.assertEqual([item["input"] for item in draft.items], ["3\n1 2 3\n"])
 
     def test_missing_expected_output_is_usable(self) -> None:
         """v6 起 D2 只出输入；答案由代码执行补上，校验器不能把这种批次判死。"""
@@ -209,11 +223,23 @@ class TestDatasetReview(unittest.TestCase):
         )
         self.assertEqual(draft.items[0]["verdict"], "uncertain")
 
-    def test_missing_index_rejected(self) -> None:
+    def test_half_missing_is_downgraded_not_rejected(self) -> None:
+        """漏一条不该让整题作废：缺的那条降级 uncertain，按代码执行结果保留。"""
+        draft = v.check_dataset_review(
+            {"reviews": [{"index": 0, "input_ok": True, "recompute": "1 与 0 相加得 1",
+                          "recomputed_output": "1\n", "verdict": "pass"}]},
+            [{"index": 0, "expected_output": "1\n"}, {"index": 1, "expected_output": "2\n"}],
+            "token", "",
+        )
+        self.assertTrue(draft.ok, str(draft.fatal))
+        self.assertEqual([item["verdict"] for item in draft.items], ["pass", "uncertain"])
+
+    def test_mostly_missing_is_rejected(self) -> None:
+        """覆盖率不足一半 → 复核没在干活，整批不可用。"""
         draft = v.check_dataset_review(
             {"reviews": [{"index": 0, "input_ok": True, "recompute": "算了",
                           "recomputed_output": "1\n", "verdict": "pass"}]},
-            [{"index": 0, "expected_output": "1\n"}, {"index": 1, "expected_output": "2\n"}],
+            [{"index": index, "expected_output": "1\n"} for index in range(3)],
             "token", "",
         )
         self.assertFalse(draft.ok)

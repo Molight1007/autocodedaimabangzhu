@@ -20,6 +20,23 @@ from ..prompts import loader
 from .stages import StageSpec
 
 
+def thinking_for(spec: StageSpec) -> str:
+    """D2/D3 的思考模式：环境变量优先，未设置时用各阶段 StageSpec 的取值。
+
+    默认 D2-G 关（只写一段生成器代码，推理直接体现在代码结构里）、D3 关（逐条对账不需要）；
+    direct 模式的 D2 仍开（它要把数据计划逐条落成文本，实测关掉会撑爆预算）。
+    切题、教学等阶段不受环境变量影响：它们的取值写死在 StageSpec 里。
+    """
+    from . import config
+
+    if spec.stage == "slim_reference":
+        return config.thinking_reference() or getattr(spec, "thinking", "default")
+    override = config.thinking_mode()
+    if override and spec.stage in ("slim_dataset", "slim_dataset_gen", "slim_dataset_review"):
+        return override
+    return getattr(spec, "thinking", "default")
+
+
 class StageError(RuntimeError):
     """一次对话失败：HTTP、JSON、结构三种都归到这里，由上层落 job.error。"""
 
@@ -161,7 +178,7 @@ class StageRunner:
                 temperature=spec.temperature,
                 max_tokens=spec.max_tokens,
                 timeout_s=spec.timeout_s,
-                thinking=getattr(spec, "thinking", "default"),
+                thinking=thinking_for(spec),
                 tag=spec.stage,
                 stage=spec.stage,
                 problem_id=self.problem_id,
@@ -227,7 +244,7 @@ class StageRunner:
                 temperature=spec.temperature,
                 max_tokens=spec.max_tokens,
                 timeout_s=spec.timeout_s,
-                thinking=getattr(spec, "thinking", "default"),
+                thinking=thinking_for(spec),
                 tag=spec.stage,
                 stage=spec.stage,
                 problem_id=self.problem_id,

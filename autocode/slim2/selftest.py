@@ -257,7 +257,9 @@ def main() -> int:
         "SELECT * FROM test_cases WHERE problem_id=? AND version=1 AND status='active'", (pid,)
     )]
     check("含题面样例", any(row["source"] == "sample" for row in rows), str(len(rows)))
-    check("全部标记已复核", all(row["trust"] == "cross_verified" for row in rows if row["source"] == "generated"))
+    check("全部标记为双源一致",
+          all(row["trust"] in ("dual_run", "cross_verified")
+              for row in rows if row["source"] == "generated"))
     check("版本号 +1", int(db.query_one("SELECT dataset_version FROM problems WHERE id=?", (pid,))[0]) == 1)
     check("llm_calls 有记录", db.query_scalar("SELECT COUNT(*) FROM llm_calls WHERE problem_id=?", (pid,), 0) >= 2)
     quality = json.loads(str(db.query_one("SELECT quality_json FROM problems WHERE id=?", (pid,))[0]))
@@ -267,6 +269,9 @@ def main() -> int:
     check("样例锚定生效", bool(run_check.get("anchored")), str(run_check))
     check("执行覆盖面达标",
           int((run_check.get("verdicts") or {}).get("executed", 0)) >= 12, str(run_check))
+    check("双实现对拍生效",
+          int((run_check.get("cross") or {}).get("agree", 0)) >= 10,
+          str(run_check.get("cross")))
 
     print("== 3. D4/D5 对抗流水线 ==")
     with db.transaction() as conn:

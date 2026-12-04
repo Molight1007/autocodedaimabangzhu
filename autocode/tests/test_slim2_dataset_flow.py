@@ -149,8 +149,10 @@ class TestCodeFirstFlow(_Base):
         runner, seen = self._runner([WRONG_CODE, GOOD_CODE])
         result = run_dataset(self.db, self.problem_id, runner)
         self.assertGreaterEqual(int(result["accepted"]), config.MIN_CASES)
-        self.assertEqual(seen["reference"], 2, "第一次代码没过样例，应当重写一次")
+        # 第 1 次没过样例 → 第 2 次重写；第 3 次是双实现对拍要的第二份实现
+        self.assertEqual(seen["reference"], 3, "第一次代码没过样例，应当重写一次")
         self.assertIn("上次失败", seen["users"][1], "重写时要把失败原因带上")
+        self.assertIn("<第一份实现>", seen["users"][2], "第二份实现要看到第一份才算独立复算")
         quality = self._quality()
         self.assertTrue(quality["run_verification"]["engaged"])
         self.assertTrue(quality["run_verification"]["anchored"])
@@ -202,7 +204,8 @@ class TestCodeFirstFlow(_Base):
         self.assertIn("输入+输出", ctx.exception.message)
 
     def test_review_conflict_without_anchor_drops_cases(self) -> None:
-        # 没有样例：代码可执行但未锚定；复核给出不同结果 → 该条丢弃
+        # 没有样例：代码可执行但未锚定；复核给出不同结果 → 该条丢弃。
+        # 关掉双实现对拍：这条测的是"只有 D3 一条第二证据"时的裁决规则。
         with self.db.transaction() as conn:
             conn.execute(
                 "UPDATE problems SET statement_md=?, samples_json='[]' WHERE id=?",
@@ -211,8 +214,9 @@ class TestCodeFirstFlow(_Base):
         runner, _seen = self._runner(
             [GOOD_CODE], review_verdict="mismatch", with_samples=False
         )
-        with self.assertRaises(StageFailure) as ctx:
-            run_dataset(self.db, self.problem_id, runner)
+        with patch.object(config, "cross_code", lambda: False):
+            with self.assertRaises(StageFailure) as ctx:
+                run_dataset(self.db, self.problem_id, runner)
         self.assertEqual(ctx.exception.stage, "dataset")
         self.assertIn("下限", ctx.exception.message)
         self.assertEqual(

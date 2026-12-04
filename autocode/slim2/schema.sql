@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS test_cases (
   input_data TEXT NOT NULL,
   input_hash TEXT NOT NULL,
   expected_output TEXT NOT NULL,
-  trust TEXT NOT NULL DEFAULT 'unreviewed',               -- cross_verified / partial / unreviewed / sample
+  trust TEXT NOT NULL DEFAULT 'unreviewed',               -- dual_run / cross_verified / reference_only / partial / unreviewed / sample
   source TEXT NOT NULL DEFAULT 'generated',               -- generated / sample
   status TEXT NOT NULL DEFAULT 'active',                  -- active / rejected
   ordinal INTEGER NOT NULL DEFAULT 0,

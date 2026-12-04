@@ -47,20 +47,40 @@ class StageSpec:
 #: 切题只做"分块 + 打标"，没有推理链可走；开着 thinking 会把 8k 输出预算全烧光
 #: （实测 completion_tokens 正好撞到上限、正文为空）。关掉后既稳又快。
 SEGMENT = StageSpec(
-    "D1", loader.SLIM_SEGMENT, "v5", 0.0, 8192, 120, 1, "slim_segment", thinking="disabled"
+    "D1", loader.SLIM_SEGMENT, "v6", 0.0, 8192, 120, 1, "slim_segment", thinking="disabled"
 )
 #: 输入上限放宽到单条 20 KB / 整批 60 KB 后，D2 的输出（它要把输入原样写进 JSON）
 #: 也需要更大的预算。deepseek-flash 带 reasoning：实测 32768 会在无契约的首次生成里
 #: 被思考过程吃光（题 28：数据生成阶段直接报 max_tokens 截断），65536 是 API 接受的档位。
 DATASET = StageSpec("D2", loader.SLIM_DATASET, "v8", 0.3, 131072, 300, 1, "slim_dataset")
+#: D2-G 生成器模式：模型不再逐条抄数据，而是写 `build(rng, target)`，由代码造出这批输入。
+#: 输出预算降到 32768——它要产出的是"契约 + 一段代码"，不是几十条数据全文
+#: （逐条模式实测单次可写 9 万 token 仍被截断）。默认不启用，见 config.dataset_mode()。
+#:
+#: 关思考：与 direct 模式的结论**相反**。逐条模式关掉思考会把规划写进正文、撑爆预算
+#: （§17 教训①），但生成器模式只需输出一段代码，实测同题对照三组：
+#: D2 输出 3,883→903（−77%）、全链路 0.1400→0.0757 元/题（−46%），42 条数据独立核对全对。
+#: 简单题偶尔要多一次重试（区间最大值 −26%），仍比开思考便宜。
+DATASET_GEN = StageSpec(
+    "D2G", loader.SLIM_DATASET_GEN, "v4", 0.3, 32768, 300, 1, "slim_dataset_gen",
+    thinking="disabled",
+)
 #: 复核要读整批输入 + 逐条重算，同样带推理；16384 在 60 KB 批次上偏紧。
+#: 关思考（与 D5 同理）：同模式对照两题——F-01 输出 18,041→886（-95%）且判定全是 pass；
+#: F-06 输出 1,232→1,001，pass 4 vs 3 落在波动内。省的是"把推导写进正文"的那部分。
+#: 注意别拿 direct 模式的 pass 比例当基线：模式不同、数据不同、条数不同，比不了。
 DATASET_REVIEW = StageSpec(
-    "D3", loader.SLIM_DATASET_REVIEW, "v2", 0.0, 65536, 300, 1, "slim_dataset_review"
+    "D3", loader.SLIM_DATASET_REVIEW, "v2", 0.0, 65536, 300, 1, "slim_dataset_review",
+    thinking="disabled",
 )
 #: D1R 是第一步，不是"校验工序"：先写代码答案，再用它跑出每条输入的期望输出。
 #: 温度 0.0：同一道题重复跑应得到同一份代码，便于复现与审计。
+#: 关思考：写代码是"把解法落成语句"，推理直接体现在代码里。三题实测输出
+#: 781→481 / 134→80 / 389→287（平均 −35%），样例锚定全部通过、代码长度相当。
+#: 写错的代价是 anchored=false 触发一次重写（多一次调用），不会产出错误数据。
 REFERENCE = StageSpec(
-    "D1R", loader.SLIM_REFERENCE, "v3", 0.0, 8192, 180, 1, "slim_reference"
+    "D1R", loader.SLIM_REFERENCE, "v3", 0.0, 8192, 180, 1, "slim_reference",
+    thinking="disabled",
 )
 #: D0 题面补全：只补输入输出格式与范围。温度 0.2——需要一点措辞自由度，
 #: 但绝不能改题意，低温度下最稳。

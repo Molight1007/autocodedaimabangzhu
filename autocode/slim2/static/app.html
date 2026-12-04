@@ -1465,13 +1465,14 @@ const JUDGE_TEXT = {
   token: '逐词比较', line: '逐行比较', exact: '完全一致',
   float: '浮点容差', unordered: '无序比较', special: '特殊判题', interactive: '交互',
 };
-const TRUST_TEXT = { cross_verified: '复核一致', reference_only: '代码实跑', partial: '部分复核', unreviewed: '未复核', sample: '题面样例' };
+const TRUST_TEXT = { dual_run: '双实现一致', cross_verified: '复核一致', reference_only: '代码实跑', partial: '部分复核', unreviewed: '未复核', sample: '题面样例' };
 const STAGE_TEXT = {
   '补全题面': '题面缺输入/输出格式，正在补全（只补格式，不改题意）',
-  '代码答案': '正在写代码答案', '数据生成': '正在设计分层输入',
+  '代码答案': '正在写代码答案', '第二份实现': '正在写第二份实现，用来交叉验证答案',
+  '数据生成': '正在设计分层输入',
   '重试生成': '首轮输入不合格，正在重试生成',
   '执行代码答案': '正在执行代码答案，算出期望输出',
-  '数据复核': '正在独立复核', '参考解复算': '正在用代码答案复算数据',
+  '数据复核': '正在复核两份实现结果不同的条目', '参考解复算': '正在用代码答案复算数据',
   '规范化题面': '正在把题面转成标准输入格式',
   '编译学生代码': '正在编译错解', '样例基线': '正在跑样例',
   '构造对抗数据': '正在构造对抗数据', '真跑验证': '正在真跑验证', '复核对抗数据': '正在复核对抗数据',
@@ -1883,7 +1884,7 @@ function jobLine(job, label, kind) {
     return `<div class="job running" id="${id}">
       <span class="spinner"></span>
       <div>${esc(label)}：${esc(text)}…${spent ? `<span class="spent">已 ${spent}</span>` : ''}
-        <span class="wait">先写代码答案，再设计输入并逐条执行；通常 3 次模型调用 + 一轮真跑；单次调用 20~60 秒，超过 ${JOB_TIMEOUT_MIN} 分钟才判超时</span></div>
+        <span class="wait">先写代码答案，再设计输入并逐条执行；通常 3~4 次模型调用 + 两轮真跑；单次调用 20~60 秒，超过 ${JOB_TIMEOUT_MIN} 分钟才判超时</span></div>
     </div>`;
   }
   if (job.status === 'failed' && job.failed_stage === 'cancelled') {
@@ -2002,10 +2003,11 @@ function renderDataTab(d) {
   }).join('');
 
   const other = (d.trusts.partial || 0) + (d.trusts.unreviewed || 0);
+  const dual = (d.trusts.cross_verified || 0) + (d.trusts.dual_run || 0);
   const tiles = `
     <div class="tiles">
       <div class="tile accent"><div class="n">${d.total_cases}</div><div class="k">数据条数</div></div>
-      <div class="tile"><div class="n ${d.trusts.cross_verified ? '' : 'zero'}">${d.trusts.cross_verified || 0}</div><div class="k">复核一致</div></div>
+      <div class="tile"><div class="n ${dual ? '' : 'zero'}">${dual}</div><div class="k">双源一致</div></div>
       <div class="tile"><div class="n ${d.trusts.reference_only ? '' : 'zero'}">${d.trusts.reference_only || 0}</div><div class="k">代码实跑</div></div>
       <div class="tile"><div class="n ${d.trusts.sample ? '' : 'zero'}">${d.trusts.sample || 0}</div><div class="k">题面样例</div></div>
       ${other ? `<div class="tile warn"><div class="n">${other}</div><div class="k">待复核</div></div>` : ''}

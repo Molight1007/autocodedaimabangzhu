@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import hashlib
-import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -413,6 +412,7 @@ def check_dataset(
     sample_map = {input_hash(item.get("input")): normalize_output(item.get("output")) for item in samples}
     seen: set[str] = set()
     kept: List[Dict[str, Any]] = []
+    size_mismatch = 0  # 自报规模与实测不符的条数：汇总成一条，别占满告警区
     for index, raw in enumerate(cases_raw, start=1):
         row = _as_dict(raw)
         layer = _text(row.get("layer"))
@@ -427,11 +427,15 @@ def check_dataset(
         if layer not in LAYERS:
             draft.warnings.append(f"第 {index} 条层名 {layer!r} 非法，已丢弃")
             continue
-        if not data or len(data) > MAX_INPUT_CHARS:
-            draft.warnings.append(f"第 {index} 条输入为空或超过 {MAX_INPUT_CHARS} 字符，已丢弃")
+        if not data or len(data) > config.MAX_CASE_INPUT_CHARS:
+            draft.warnings.append(
+                f"第 {index} 条输入为空或超过 {config.MAX_CASE_INPUT_CHARS} 字符，已丢弃"
+            )
             continue
-        if data.count("\n") + 1 > config.MAX_INPUT_LINES:
-            draft.warnings.append(f"第 {index} 条输入超过 {config.MAX_INPUT_LINES} 行，已丢弃")
+        if data.count("\n") + 1 > config.MAX_CASE_INPUT_LINES:
+            draft.warnings.append(
+                f"第 {index} 条输入超过 {config.MAX_CASE_INPUT_LINES} 行，已丢弃"
+            )
             continue
         if len(expected) > MAX_OUTPUT_CHARS:
             draft.warnings.append(f"第 {index} 条期望输出过长，已丢弃")
@@ -443,9 +447,7 @@ def check_dataset(
         # 规模以实测为准：模型自报的 size_class 只用来提示它标错了
         size, tokens = measured_size(data)
         if claimed_size and claimed_size != size:
-            draft.warnings.append(
-                f"第 {index} 条自报 {claimed_size}，实测 {tokens} 个元素（{size}），已按实测记"
-            )
+            size_mismatch += 1
         if layer == "boundary" and size not in ("tiny", "small"):
             draft.warnings.append(f"第 {index} 条 boundary 实测 {tokens} 个元素（{size}），已丢弃")
             continue
@@ -477,6 +479,10 @@ def check_dataset(
     if len(kept) < min_cases:
         return draft.fail(f"清洗后只剩 {len(kept)} 条，少于下限 {min_cases}")
 
+    if size_mismatch:
+        # 逐条列出来会把真正的告警（分层不足、输出单一）挤出视线，而且它的处理
+        # 已经写死了（按实测记），不需要人逐条看。
+        draft.warnings.append(f"{size_mismatch} 条自报规模与实测不符，已按实测修正")
     _coverage_warnings(kept, draft)
     draft.items = kept
     return draft
@@ -524,8 +530,12 @@ def check_dataset_review(
     """`expected` 里每条含 `index` 与 `expected_output`（按发送顺序）。"""
     draft = Draft(payload=_as_dict(obj))
     reviews = _as_list(draft.payload.get("reviews"))
+    if not reviews:
+        return draft.fail("复核没有返回任何结果")
     if len(reviews) != len(expected):
-        return draft.fail(f"复核返回 {len(reviews)} 条，应为 {len(expected)} 条")
+        # 漏一条不该让整题作废：复核是"第二证据"，缺的那条降级为 uncertain
+        # （按代码执行结果保留），低于一半覆盖率才算复核不可用。
+        draft.warnings.append(f"复核返回 {len(reviews)} 条，应为 {len(expected)} 条")
 
     by_index = {item["index"]: item for item in expected}
     seen: set[int] = set()
@@ -581,8 +591,23 @@ def check_dataset_review(
             }
         )
 
-    if len(seen) != len(expected):
-        return draft.fail("复核结果没有覆盖全部 index")
+    missing = [index for index in by_index if index not in seen]
+    if missing:
+        if len(seen) * 2 < len(expected):
+            return draft.fail(f"复核只覆盖 {len(seen)}/{len(expected)} 条，不足一半")
+        for index in missing:
+            out.append(
+                {
+                    "index": index,
+                    "verdict": "uncertain",
+                    "input_ok": True,
+                    "recompute": "",
+                    "recomputed_output": "",
+                    "reason": "复核未返回这一条，按代码执行结果保留",
+                    "corrected_output": None,
+                }
+            )
+        draft.warnings.append(f"{len(missing)} 条未被复核，已降级为 uncertain")
     out.sort(key=lambda item: item["index"])
     draft.items = out
     return draft
@@ -752,17 +777,16 @@ def summarize_reviews(reviews: Sequence[Dict[str, Any]]) -> Dict[str, int]:
     return result
 
 
-def is_constant_output(outputs: Sequence[str]) -> bool:
-    return len({normalize_output(item) for item in outputs}) <= max(1, len(outputs) // 2)
+def output_warning(items: Sequence[Dict[str, Any]]) -> str:
+    """执行完才能看输出多样性：同一答案占一半以上时提示区分度偏低。"""
+    counts: Dict[str, int] = {}
+    for item in items:
+        key = str(item.get("expected_output") or "")
+        counts[key] = counts.get(key, 0) + 1
+    if not counts:
+        return ""
+    top = max(counts.values())
+    if top * 2 > len(items):
+        return f"单一输出出现 {top}/{len(items)} 次（超过一半），区分度偏低"
+    return ""
 
-
-def safe_ratio(part: int, total: int) -> float:
-    return float(part) / float(total) if total else 0.0
-
-
-def looks_like_float(text: str) -> bool:
-    try:
-        value = float(str(text).strip())
-    except (TypeError, ValueError):
-        return False
-    return not (math.isnan(value) or math.isinf(value))

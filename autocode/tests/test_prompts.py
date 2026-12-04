@@ -14,7 +14,8 @@ import unittest
 from autocode.prompts import loader
 
 #: 版本注释：`<!-- prompt: <name> v2 2026-11-17 -->`（loader.load 用 strip，注释保留但语义为空）
-_VERSION_RE = re.compile(r"^<!--\s*prompt:\s*(?P<name>[a-z_]+)\s+v(?P<ver>\d+)\s+\d{4}-\d{2}-\d{2}\s*-->$")
+#: 名字允许大写与数字：`slim_ladder_L4` 这类分层模板就是大写结尾。
+_VERSION_RE = re.compile(r"^<!--\s*prompt:\s*(?P<name>[A-Za-z0-9_]+)\s+v(?P<ver>\d+)\s+\d{4}-\d{2}-\d{2}\s*-->$")
 
 #: JSON 输出模板 → 代码实际读取的必填键（见 solutions.py / enrich_service.py / web/api.py）
 REQUIRED_JSON_KEYS: dict[str, tuple[str, ...]] = {

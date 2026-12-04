@@ -11,7 +11,10 @@
 3. **样例锚定（可选）**：题面有样例时，代码必须在全部样例上与题面输出一致；
    没有样例时照常执行，只把 `anchored` 标成 False —— 样例是加分项，不是门槛；
 4. 逐条跑生成的输入，stdout 直接作为期望输出；跑不动的那条丢弃；
-5. D3 独立复核再算一遍：
+5. **双实现对拍（默认开）**：再写一份思路不同的代码，跑同一批输入，
+   两份输出一致 → `dual_run`（两条互相独立的机器证据）；不一致的少数条目
+   才送 D3 手算仲裁。这一步替代了"全量送模型手算"，见 `cross_run`。
+6. 只开一份代码时退回 D3 独立复核：
    - 复核一致            → `cross_verified`
    - 复核算不准          → `reference_only`（执行结果为准）
    - 复核给出不同结果：
@@ -334,6 +337,110 @@ def execute_all(
     return kept, notes
 
 
+#: 双实现对拍的最低一致率。低于它说明两份代码对题意的理解已经走岔
+#: （常见于第二份读错了输入格式），此时对拍结论没有意义，整批按单份处理。
+CROSS_MIN_AGREE = 0.8
+
+
+@dataclass
+class CrossRun:
+    """两份实现跑同一批输入的比对结果。纯执行，不产生任何模型调用。"""
+
+    agree: List[int] = field(default_factory=list)
+    differ: List[int] = field(default_factory=list)
+    unusable: List[int] = field(default_factory=list)
+    #: 只存分歧/不可用的一句原因（不存 stdout：单条最大 128 KB，20 条就撑爆内存）
+    details: Dict[int, str] = field(default_factory=dict)
+
+    @property
+    def total(self) -> int:
+        return len(self.agree) + len(self.differ) + len(self.unusable)
+
+    @property
+    def ratio(self) -> float:
+        return (len(self.agree) / self.total) if self.total else 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "agree": len(self.agree),
+            "differ": len(self.differ),
+            "unusable": len(self.unusable),
+            "ratio": round(self.ratio, 3),
+        }
+
+    def verdicts(
+        self, reviewed: Sequence[Dict[str, Any]] = ()
+    ) -> Dict[int, Dict[str, Any]]:
+        """把对拍结论转成 `decide_cases` 认的 verdict 表。
+
+        一致 → `pass`（source=cross）；跑不动 → `uncertain`；结果不同 → `mismatch`，
+        再让 D3 对少数冲突条目仲裁（`reviewed`）——复核支持执行结果就改回 `pass`，
+        复核也没结论则维持 `mismatch`（两份实现都给不出同一个数，不能入库）。
+        """
+        table: Dict[int, Dict[str, Any]] = {}
+        for index in self.agree:
+            table[index] = {"verdict": "pass", "source": "cross",
+                            "reason": "第二份实现独立复算一致",
+                            "reviewer": "code2", "prompt_version": "code2-cross"}
+        for index in self.unusable:
+            table[index] = {"verdict": "uncertain", "source": "cross",
+                            "reason": self.details.get(index, ""),
+                            "reviewer": "code2", "prompt_version": "code2-cross"}
+        for index in self.differ:
+            table[index] = {"verdict": "mismatch", "source": "cross_conflict",
+                            "reason": "第二份实现结果不同，该条未送复核",
+                            "reviewer": "code2", "prompt_version": "code2-cross"}
+        for item in reviewed:
+            index = int(item["index"])
+            if index not in self.differ:
+                continue
+            if str(item.get("verdict")) == "pass":
+                table[index] = dict(item, source="cross_conflict")
+            else:
+                table[index] = dict(
+                    item, verdict="mismatch", source="cross_conflict",
+                    reason=f"第二份实现结果不同（{self.details.get(index, '')}）；"
+                           f"复核{item.get('verdict') or '无结论'}",
+                )
+        return table
+
+
+def cross_run(
+    second: Optional[Prepared],
+    items: Sequence[Dict[str, Any]],
+    judge_type: str,
+    tolerance: str = "",
+) -> CrossRun:
+    """用第二份实现复算同一批输入，与第一份的 stdout 逐条比对。
+
+    为什么这比 D3 手算可靠：D3 让模型把上万个数字在上下文里算一遍，
+    算不准只能回 `uncertain`（实测 stress 层必然如此）；换一份代码来算，
+    成本是几次进程启动，结论只有三种——一致 / 不同 / 跑不动，没有"说不清"。
+
+    两份代码由同一个模型写出，**可能同错**（同一处题意误解）。所以这里只提供
+    "一份额外的独立实现"这一条证据，不宣称它等价于形式化证明。
+    """
+    result = CrossRun()
+    if second is None or not second.result.engaged or second.program is None:
+        return result
+    timeout_ms = int(config.REFERENCE_TIMEOUT_MS)
+    for index, item in enumerate(items):
+        run = run_prepared(second.program, str(item.get("input", "")), timeout_ms)
+        if run["verdict"] != VERDICT_AC:
+            result.unusable.append(index)
+            result.details[index] = f"第二份实现运行 {run['verdict']}"
+            continue
+        ok, detail = compare_output(
+            judge_type, str(item.get("expected_output", "")), str(run["stdout"]), tolerance
+        )
+        if ok:
+            result.agree.append(index)
+        else:
+            result.differ.append(index)
+            result.details[index] = detail or "输出不同"
+    return result
+
+
 def verify_by_run(
     runner: StageRunner,
     user_content: str,
@@ -368,10 +475,16 @@ def decide_cases(
     judge_type: str,
     tolerance: str = "",
 ) -> Tuple[List[Dict[str, Any]], List[Tuple[int, Dict[str, Any], Dict[str, Any]]], Dict[int, Dict[str, Any]]]:
-    """两方裁决：代码执行结果（`items` 里的期望输出）+ D3 独立复核。
+    """两方裁决：代码执行结果（`items` 里的期望输出）+ 第二证据。
+
+    `verdicts` 里的 `source` 说明第二证据是什么：
+    - `cross`：第二份实现的输出与此一致（两条独立的机器证据）；
+    - `cross_conflict`：两份实现结果不同，这一条送过 LLM 复核；
+    - 其它/缺失：D3 独立复核（旧路径）。
 
     信任等级的来源必须说清楚：
-    - `cross_verified`：复核自己算出来的结果与执行一致，两条独立证据；
+    - `dual_run`：两份独立实现算出同一个结果（`cross`）；
+    - `cross_verified`：复核自己算出来的结果与执行一致，或复核支持执行结果；
     - `reference_only`：只有执行这一条证据（复核算不准，或代码已过全部样例
       但复核算出了别的数）；
     - 复核明确算出不同结果、又没有样例可锚定 → 无法证明谁对，丢弃该条。
@@ -384,8 +497,11 @@ def decide_cases(
     decisions: Dict[int, Dict[str, Any]] = {}
 
     for index, item in enumerate(items):
-        verdict = verdicts[index]
-        d3 = str(verdict.get("verdict") or "")
+        verdict = verdicts.get(index)
+        source = str((verdict or {}).get("source") or "")
+        # 抽样复核时会出现"这条没送复核"：它只有执行这一条证据，按 reference_only 保留，
+        # 不能落进 else 分支被当成"复核没有结论"丢掉。
+        d3 = "__not_reviewed__" if verdict is None else str(verdict.get("verdict") or "")
         expected = str(item["expected_output"])
 
         if d3 == "invalid":
@@ -395,9 +511,22 @@ def decide_cases(
             continue
 
         if d3 == "pass":
+            if source == "cross":
+                decisions[index] = {"action": "keep", "output": expected,
+                                    "trust": "dual_run",
+                                    "note": "第二份实现独立复算，结果一致"}
+            elif source == "cross_conflict":
+                decisions[index] = {"action": "keep", "output": expected,
+                                    "trust": "cross_verified",
+                                    "note": "第二份实现结果不同，独立复核支持执行结果"}
+            else:
+                decisions[index] = {"action": "keep", "output": expected,
+                                    "trust": "cross_verified",
+                                    "note": "独立复核与代码执行结果一致"}
+        elif d3 == "__not_reviewed__":
             decisions[index] = {"action": "keep", "output": expected,
-                                "trust": "cross_verified",
-                                "note": "独立复核与代码执行结果一致"}
+                                "trust": "reference_only",
+                                "note": "本条未抽样复核，按代码执行结果"}
         elif d3 == "mismatch":
             if ref.anchored:
                 decisions[index] = {
@@ -406,16 +535,21 @@ def decide_cases(
                 }
                 ref.conflicts_kept += 1
             else:
+                note = "代码答案与独立复核不一致，且没有样例可锚定"
+                if source == "cross_conflict":
+                    note = "第二份实现结果不同，复核未能确认，且没有样例可锚定"
                 decisions[index] = {
                     "action": "reject", "output": expected, "trust": "unreviewed",
-                    "note": "代码答案与独立复核不一致，且没有样例可锚定",
+                    "note": note,
                 }
                 rejected.append((index, item, verdict))
                 continue
         elif d3 == "uncertain":
+            note = "复核算不准，按代码执行结果"
+            if source == "cross":
+                note = "第二份实现未能跑通该条，按代码执行结果"
             decisions[index] = {"action": "keep", "output": expected,
-                                "trust": "reference_only",
-                                "note": "复核算不准，按代码执行结果"}
+                                "trust": "reference_only", "note": note}
         else:
             decisions[index] = {"action": "reject", "output": expected,
                                 "trust": "unreviewed", "note": "复核没有给出有效结论"}
@@ -428,9 +562,3 @@ def decide_cases(
 
     return accepted, rejected, decisions
 
-
-def _same(judge_type: str, left: Any, right: Any, tolerance: str) -> bool:
-    if right is None:
-        return False
-    ok, _detail = compare_output(judge_type, left, right, tolerance)
-    return ok

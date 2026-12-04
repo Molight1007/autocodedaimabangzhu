@@ -179,6 +179,106 @@ class TestDecideCases(unittest.TestCase):
         self.assertEqual((len(accepted), len(rejected)), (0, 1))
 
 
+class TestCrossRun(unittest.TestCase):
+    """双实现对拍：第二份代码跑同一批输入，与执行结果逐条比。
+
+    这里也真跑子进程：对拍的价值就在于"两份程序真的算了两遍"，
+    mock 掉执行等于把这条证据换成假的。
+    """
+
+    def _second(self, code: str) -> reference.Prepared:
+        return reference.anchor(code, samples=[], judge_type="token")
+
+    def _items(self) -> list:
+        # expected 是"第一份实现"（加法）跑出来的
+        return [
+            {"index": 0, "input": "1 1\n", "expected_output": "2\n", "layer": "typical"},
+            {"index": 1, "input": "2 2\n", "expected_output": "4\n", "layer": "typical"},
+        ]
+
+    def test_agree_and_differ(self) -> None:
+        # 第二份写成了乘法：1*1=1 对不上 2，2*2=4 对得上 4
+        second = self._second("import sys\nd=list(map(int,sys.stdin.buffer.read().split()))\nprint(d[0]*d[1])\n")
+        try:
+            run = reference.cross_run(second, self._items(), "token")
+        finally:
+            reference.release_program(second.program)
+        self.assertEqual(run.agree, [1])
+        self.assertEqual(run.differ, [0])
+        self.assertAlmostEqual(run.ratio, 0.5)
+
+    def test_crash_counts_as_unusable_not_differ(self) -> None:
+        """第二份跑不动只是"没结论"，不能当成"结果不同"去丢数据。"""
+        second = self._second("import sys\nraise SystemExit('boom')\n")
+        try:
+            run = reference.cross_run(second, self._items(), "token")
+        finally:
+            reference.release_program(second.program)
+        self.assertEqual(run.unusable, [0, 1])
+        self.assertEqual(run.differ, [])
+        self.assertEqual(run.ratio, 0.0)
+
+    def test_missing_second_is_empty(self) -> None:
+        run = reference.cross_run(None, self._items(), "token")
+        self.assertEqual((run.agree, run.differ, run.unusable), ([], [], []))
+
+    def test_verdicts_mapping(self) -> None:
+        run = reference.CrossRun(agree=[0], differ=[1], unusable=[2], details={1: "输出不同"})
+        table = run.verdicts()
+        self.assertEqual(table[0]["verdict"], "pass")
+        self.assertEqual(table[0]["source"], "cross")
+        self.assertEqual(table[0]["reviewer"], "code2")
+        self.assertEqual(table[1]["verdict"], "mismatch")
+        self.assertEqual(table[2]["verdict"], "uncertain")
+
+    def test_conflict_resolved_by_review(self) -> None:
+        run = reference.CrossRun(differ=[0], details={0: "输出不同"})
+        table = run.verdicts([{"index": 0, "verdict": "pass"}])
+        self.assertEqual(table[0]["verdict"], "pass")
+        self.assertEqual(table[0]["source"], "cross_conflict")
+
+    def test_conflict_without_resolution_stays_mismatch(self) -> None:
+        run = reference.CrossRun(differ=[0], details={0: "输出不同"})
+        table = run.verdicts([{"index": 0, "verdict": "uncertain"}])
+        self.assertEqual(table[0]["verdict"], "mismatch")
+        self.assertIn("第二份实现", table[0]["reason"])
+
+
+class TestDecideCasesWithCross(unittest.TestCase):
+    """`source` 决定信任等级：对拍一致是 dual_run，复核支持是 cross_verified。"""
+
+    def _decide(self, verdict: dict, *, anchored: bool = False):
+        ref = reference.ReferenceResult(engaged=True, anchored=anchored)
+        items = [{"index": 0, "input": "10 4\n", "expected_output": "6\n",
+                  "layer": "typical", "size_class": "small", "input_hash": "h"}]
+        accepted, rejected, decisions = reference.decide_cases(
+            items, {0: verdict}, ref, "token", ""
+        )
+        return accepted, rejected, decisions[0], ref
+
+    def test_cross_pass_is_dual_run(self) -> None:
+        accepted, _rejected, decision, _ref = self._decide(
+            {"verdict": "pass", "source": "cross"}
+        )
+        self.assertEqual(decision["trust"], "dual_run")
+        self.assertEqual(len(accepted), 1)
+
+    def test_cross_conflict_resolved_is_cross_verified(self) -> None:
+        _accepted, _rejected, decision, _ref = self._decide(
+            {"verdict": "pass", "source": "cross_conflict"}
+        )
+        self.assertEqual(decision["trust"], "cross_verified")
+        self.assertIn("第二份实现", decision["note"])
+
+    def test_cross_conflict_unresolved_without_anchor_is_rejected(self) -> None:
+        accepted, rejected, decision, _ref = self._decide(
+            {"verdict": "mismatch", "source": "cross_conflict"}
+        )
+        self.assertEqual(decision["action"], "reject")
+        self.assertIn("第二份实现", decision["note"])
+        self.assertEqual((len(accepted), len(rejected)), (0, 1))
+
+
 class TestSampleMismatchMessage(unittest.TestCase):
     """样例没过的说明必须带出"期望 vs 实际"。
 
