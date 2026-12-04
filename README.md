@@ -152,6 +152,8 @@ python -m autocode.slim2.selftest
 
 仓库同时保留两个版本；如果本机只维护完整版，可用 cone 模式 sparse-checkout 不检出 `slim/`：
 
+> 注意：切换检出前先备份 `full/data/`（题库数据库）。实测启用或恢复 sparse-checkout 时，未跟踪的 `full/.venv`、`full/data/` 可能被一并清理；`.venv` 可重新生成，题库数据请自行备份。
+
 ```bash
 git sparse-checkout init --cone
 git sparse-checkout set full
