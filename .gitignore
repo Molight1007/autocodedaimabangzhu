@@ -72,6 +72,8 @@ File/key.txt
 
 # autoCode 本地数据（R5：SQLite 库及 -wal/-shm 不得进仓库）
 /data/
+/full/data/
+/slim/data/
 
 # 本地设计文档（架构设计等，仅本地保留）
 /docs/

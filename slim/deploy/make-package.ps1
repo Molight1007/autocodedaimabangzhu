@@ -1,5 +1,5 @@
 # 本地打包：只带代码与部署配置，不带 data / logs / File / .venv。
-# 用法：powershell -ExecutionPolicy Bypass -File deploy\make-package.ps1
+# 用法：powershell -ExecutionPolicy Bypass -File slim\deploy\make-package.ps1
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -11,7 +11,7 @@ $target = Join-Path $dist "autocode-slim-$stamp.zip"
 $items = @(
     (Join-Path $root "autocode"),
     (Join-Path $root "deploy"),
-    (Join-Path $root "requirements.txt")
+    (Join-Path $root "requirements-server.txt")
 )
 Compress-Archive -Path $items -DestinationPath $target -Force
 Write-Output "package: $target"
