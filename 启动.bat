@@ -24,6 +24,28 @@ if not exist "%~dp0.venv\Scripts\python.exe" (
     )
 )
 
+"%~dp0.venv\Scripts\python.exe" -m pip --version >nul 2>&1
+if errorlevel 1 (
+    echo [首次运行] 虚拟环境缺少 pip，正在自动修复...
+    "%~dp0.venv\Scripts\python.exe" -m ensurepip --upgrade >nul 2>&1
+    if errorlevel 1 (
+        echo [首次运行] ensurepip 不可用，尝试使用系统 pip 修复...
+        where py >nul 2>&1
+        if not errorlevel 1 (
+            py -3 -m pip --python "%~dp0.venv\Scripts\python.exe" install --upgrade pip >nul 2>&1
+        ) else (
+            python -m pip --python "%~dp0.venv\Scripts\python.exe" install --upgrade pip >nul 2>&1
+        )
+    )
+)
+
+"%~dp0.venv\Scripts\python.exe" -m pip --version >nul 2>&1
+if errorlevel 1 (
+    echo [错误] 虚拟环境缺少 pip，自动修复失败。请删除 .venv 后重新运行。
+    pause
+    exit /b 1
+)
+
 "%~dp0.venv\Scripts\python.exe" -c "import webview, psutil" >nul 2>&1
 if errorlevel 1 (
     echo [首次运行] 正在安装依赖...
