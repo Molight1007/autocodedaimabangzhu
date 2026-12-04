@@ -440,7 +440,7 @@ const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => Number(n||0).toLocaleString('zh-CN');
 const ROUTE = new URLSearchParams(location.search);
-const STATE = { problems:[], filter:'all', tier:'', tag:'', q:'', problem:null, tab:'statement', lang:'', revealed:0, studentCode:{}, runResult:null, diagnosis:null, adversarial:null, customInput:'', scope:'samples', model:'deepseek-v4-pro', answerUnlocked:false, hintApproach:'', hintPid:null, hintCode:false,
+const STATE = { problems:[], filter:'all', tier:'', tag:'', q:'', problem:null, tab:'statement', lang:'', revealed:0, studentCode:{}, runResult:null, diagnosis:null, adversarial:null, customInput:'', scope:'samples', model:'deepseek-flash', answerUnlocked:false, hintApproach:'', hintPid:null, hintCode:false,
   answerMethod:'', analysisMethod:'', codeMethod:'', hintUnlocked:{},
   job:null, jobDone:{}, qualityCache:{}, exportsCache:{}, merge:{name:'',cases:[],error:'',result:null,busy:false,force:false},
   batch:false, batchResult:null, singlePlaceholder:'' };
@@ -827,7 +827,7 @@ function runResultHtml(r){
 function diagnosisHtml(){
   const d=STATE.diagnosis;
   if(!d) return '';
-  if(d.loading) return `<div class="sec"><h4>AI 诊断</h4><div class="card"><div class="hintline" style="margin-bottom:8px">deepseek-v4-pro 正在读你的代码和失败用例…</div><div class="skeleton" style="width:70%;margin-bottom:8px"></div><div class="skeleton" style="width:45%"></div></div></div>`;
+  if(d.loading) return `<div class="sec"><h4>AI 诊断</h4><div class="card"><div class="hintline" style="margin-bottom:8px">${esc(STATE.model)} 正在读你的代码和失败用例…</div><div class="skeleton" style="width:70%;margin-bottom:8px"></div><div class="skeleton" style="width:45%"></div></div></div>`;
   if(d.error) return `<div class="sec"><h4>AI 诊断</h4><div class="card" style="border-color:#fecaca;background:var(--red-soft)">诊断失败：${esc(d.error)}</div></div>`;
   return `<div class="sec"><h4>AI 诊断 <span class="pill">${esc(d.model||'')}</span></h4><div class="card">
     <div class="row-inline" style="margin-bottom:8px"><span class="pill amber">${esc(d.category||'未分类')}</span></div>
@@ -846,7 +846,7 @@ function practiceView(p){
   return `<div class="sec"><h4>校验：用解跑一遍这批数据</h4><div class="hintline" style="margin:-2px 0 10px">生成的数据是否可靠？用参考解或你自己的解跑一遍；不一致时可直接分析原因。</div>
     <div class="p-toolbar">${langTabs}
       <select id="p-scope"><option value="samples" ${STATE.scope==='samples'?'selected':''}>只跑样例</option><option value="all" ${STATE.scope==='all'?'selected':''}>跑生成数据（最多200条）</option><option value="custom" ${STATE.scope==='custom'?'selected':''}>自定义输入</option></select>
-      <select id="p-model"><option value="deepseek-v4-pro" ${STATE.model==='deepseek-v4-pro'?'selected':''}>deepseek-v4-pro</option><option value="deepseek-v4-flash" ${STATE.model==='deepseek-v4-flash'?'selected':''}>deepseek-v4-flash</option></select>
+      <select id="p-model"><option value="deepseek-flash" ${STATE.model==='deepseek-flash'?'selected':''}>deepseek-flash</option></select>
       <button class="btn primary i-btn" id="p-run" title="Ctrl+Enter 运行"><svg class="i i-sm"><use href="#i-play"/></svg>运行</button>
       <span class="hintline" id="p-status">${STATE.runResult?(STATE.runResult.custom?'运行完成':`通过 ${STATE.runResult.passed||0}/${STATE.runResult.total||0}`):'代码只保存在本机浏览器'}</span>
     </div>

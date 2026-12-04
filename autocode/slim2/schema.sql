@@ -302,7 +302,7 @@ CREATE INDEX IF NOT EXISTS ix_audit_at ON audit_log(at);
 CREATE TABLE IF NOT EXISTS user_llm_settings (
   user TEXT PRIMARY KEY,
   base_url TEXT NOT NULL DEFAULT '',                      -- 空 = 用默认 https://api.deepseek.com/v1
-  model TEXT NOT NULL DEFAULT '',                         -- 空 = 用默认 deepseek-chat
+  model TEXT NOT NULL DEFAULT '',                         -- 空 = 用默认 deepseek-flash
   api_key_enc TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );

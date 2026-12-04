@@ -30,13 +30,14 @@ from ..app import jobs
 from ..app.prep_models import ARTIFACT_VERSION
 from ..app.prep_store import PrepStore
 from ..app.quality import score_problem
-from ..llm.client import LlmConfigError, load_config
+from ..llm.client import DEFAULT_MODEL, LlmConfigError, load_config
 from ..llm.settings import effective as saved_settings
 from ..llm.settings import update_fields
 from ..store.db import get_db
 
 # ── 常量 ────────────────────────────────────────────────────────────────────
-MODELS = ["deepseek-v4-flash", "deepseek-v4-pro"]
+#: 设置界面的可选模型。当前官方只推荐 deepseek-flash；其它型号可在设置里手填。
+MODELS = [DEFAULT_MODEL]
 LAYER_ORDER = {"sample": 0, "edge": 1, "tiny": 2, "small": 3, "mid": 4, "stress": 5}
 USER_LAYER = "user"
 
@@ -377,7 +378,7 @@ def settings_view() -> Dict[str, Any]:
     return {
         "base_url": saved.get("base_url")
         or os.environ.get("DEEPSEEK_API_BASE", "https://api.deepseek.com/v1"),
-        "model": saved.get("model") or os.environ.get("DEEPSEEK_MODEL", "deepseek-chat"),
+        "model": saved.get("model") or os.environ.get("DEEPSEEK_MODEL", DEFAULT_MODEL),
         "key_set": False,
         "key_masked": "",
         "key_source": "missing",

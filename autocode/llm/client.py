@@ -8,10 +8,10 @@
 2. 环境变量为空或**服务端返回 401** 时，回退读 `File/key.txt`（`File/key.txt` 已被 .gitignore 忽略）
 日志/异常里只允许出现 `key=****后4位`，禁止全量输出。
 
-其他配置：`DEEPSEEK_API_BASE`（默认官方）、`DEEPSEEK_MODEL`（默认 deepseek-chat）。
+其他配置：`DEEPSEEK_API_BASE`（默认官方）、`DEEPSEEK_MODEL`（默认 deepseek-flash）。
 
 实测坑（已内建处理）：
-- **推理模型**（如 `deepseek-v4-flash`）：`max_tokens` 太小会被 reasoning 吃光，
+- **推理模型**（如 `deepseek-flash`）：`max_tokens` 太小会被 reasoning 吃光，
   `content` 返回空串。默认下限 4096（可用 `respect_max_tokens` 跳过）；空 content
   视为失败、关 thinking 后重试，`reasoning_tokens` 单独记账（不混进 completion）。
 - **JSON 输出**：先试 `response_format={"type":"json_object"}`；若服务端 400 不支持，
@@ -40,12 +40,12 @@ from .keys import project_key_file, read_key_file
 from .messages import has_image_blocks, strip_image_blocks
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
-DEFAULT_MODEL = "deepseek-chat"
+DEFAULT_MODEL = "deepseek-flash"  # 官方当前型号；deepseek-chat / deepseek-v4-flash 为旧名
 DEFAULT_TIMEOUT_S = 180
 DEFAULT_MAX_RETRIES = 3
 BACKOFF_BASE_S = 1.0
 # 推理模型会把 max_tokens 先花在 reasoning 上，给小值等于必然空 content。
-# 实测（deepseek-v4-flash，CSP 复杂题）：8192 可能全被 reasoning 吃掉，
+# 实测（deepseek-flash，CSP 复杂题）：8192 可能全被 reasoning 吃掉，
 # 16384 也出现过 reasoning=16384 / content 空，故上限放到 32768。
 MIN_MAX_TOKENS = 4096
 MAX_TOKENS_CAP = 32_768

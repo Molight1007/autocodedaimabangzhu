@@ -24,14 +24,14 @@ class TestSettings(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_save_and_load(self) -> None:
-        settings.update_fields({"base_url": "https://api.deepseek.com/v1", "model": "deepseek-v4-pro"})
+        settings.update_fields({"base_url": "https://api.deepseek.com/v1", "model": "deepseek-flash"})
         data = settings.load_settings()
-        self.assertEqual(data["model"], "deepseek-v4-pro")
+        self.assertEqual(data["model"], "deepseek-flash")
         self.assertTrue(self.path.exists())
 
     def test_empty_key_keeps_existing(self) -> None:
         settings.update_fields({"api_key": "sk-test-1234567890"})
-        settings.update_fields({"model": "deepseek-v4-flash"})
+        settings.update_fields({"model": "deepseek-flash"})
         self.assertEqual(settings.load_settings()["api_key"], "sk-test-1234567890")
 
     def test_clear_key(self) -> None:
@@ -40,10 +40,16 @@ class TestSettings(unittest.TestCase):
         self.assertNotIn("api_key", settings.load_settings())
 
     def test_model_from_settings_overrides_env(self) -> None:
-        settings.update_fields({"model": "deepseek-v4-pro"})
+        settings.update_fields({"model": "deepseek-flash"})
         with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-env", "DEEPSEEK_MODEL": "deepseek-chat"}):
             cfg = load_config()
-        self.assertEqual(cfg.model, "deepseek-v4-pro")
+        self.assertEqual(cfg.model, "deepseek-flash")
+
+    def test_default_model_is_deepseek_flash(self) -> None:
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-env"}, clear=False):
+            os.environ.pop("DEEPSEEK_MODEL", None)
+            cfg = load_config()
+        self.assertEqual(cfg.model, "deepseek-flash")
 
     def test_mask(self) -> None:
         self.assertEqual(settings.mask("sk-abcdefgh1234"), "sk-a…1234")
