@@ -5,7 +5,7 @@ cd /d "%~dp0"
 
 if not exist "%~dp0autocode\desktop\app.py" (
     echo [错误] 未找到 autocode 桌面版，请确认下载完整。
-    pause
+    if not defined AUTOCODE_SILENT pause
     exit /b 1
 )
 
@@ -19,7 +19,7 @@ if not exist "%~dp0.venv\Scripts\python.exe" (
     )
     if errorlevel 1 (
         echo [错误] 创建虚拟环境失败。请先安装 Python 3.10+ 并加入 PATH。
-        pause
+        if not defined AUTOCODE_SILENT pause
         exit /b 1
     )
 )
@@ -42,7 +42,7 @@ if errorlevel 1 (
 "%~dp0.venv\Scripts\python.exe" -m pip --version >nul 2>&1
 if errorlevel 1 (
     echo [错误] 虚拟环境缺少 pip，自动修复失败。请删除 .venv 后重新运行。
-    pause
+    if not defined AUTOCODE_SILENT pause
     exit /b 1
 )
 
@@ -52,7 +52,7 @@ if errorlevel 1 (
     "%~dp0.venv\Scripts\python.exe" -m pip install -r "%~dp0requirements.txt"
     if errorlevel 1 (
         echo [错误] 依赖安装失败，请检查网络后重试。
-        pause
+        if not defined AUTOCODE_SILENT pause
         exit /b 1
     )
 )

@@ -96,6 +96,18 @@ rem 或网页模式
 .venv\Scripts\python.exe -m autocode.cli ui --port 8765
 ```
 
+桌面快捷方式（可选，每台机器创建一次）：
+
+```bat
+cd full
+.venv\Scripts\python.exe scripts\make_icon.py
+powershell -ExecutionPolicy Bypass -File scripts\create_shortcut.ps1
+```
+
+会在当前用户桌面创建「autoCode」快捷方式，自动适应 OneDrive 重定向的桌面路径。快捷方式通过 `scripts/launch_autocode.vbs` 静默启动原生桌面窗口，不弹控制台；虚拟环境缺失或依赖损坏时会自动调用 `启动.bat` 在后台修复。图标保存在 `full/assets/autocode.ico`（16/32/48/256 多尺寸），可用 `scripts/make_icon.py` 重新生成。快捷方式 `.lnk` 是本机文件，不入库。
+
+> 桌面窗口与网页模式是两条入口：桌面快捷方式不监听 8765；需要浏览器访问时仍用 `autoCode-browser.bat`。
+
 ### 精简版 slim2（`slim/`）
 
 本地 Windows 预览：
