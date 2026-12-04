@@ -1,30 +1,30 @@
 ﻿autoCode 使用说明
 ================
 
-本项目只有两个版本，共用同一套底层（autocode/app、engine、llm、store、prompts），
-但各自独立启动、独立数据库、互不影响。
+仓库顶层用 full/ 与 slim/ 两个目录隔离两个版本：两边各自带一份所需底层代码，
+互不引用，可分别检出、运行和部署。
 
 一、完整版（本地单人用）
 ========================
-启动：双击 启动.bat（桌面窗口）或 autoCode-browser.bat（http://127.0.0.1:8765）
+启动：双击 full\启动.bat（桌面窗口）或 full\autoCode-browser.bat（http://127.0.0.1:8765）
 功能：全部功能——导入、生成测试数据、对抗数据、参考解、提示、题解、
       逐行解析、自测判题、校验、导出。
-数据：data/autocode.db
-密钥：右上角「设置」填 API Base 与 Key；File/key.txt 是本地回退，不会上传。
+数据：full/data/autocode.db
+密钥：右上角「设置」填 API Base 与 Key；full/File/key.txt 是本地回退，不会上传。
 模型：推荐 deepseek-flash（deepseek-chat 等旧名会烧空输出预算，不要再用）。
 系统：Windows 10/11（需 WebView2，Win11 自带）、Python 3.10+。
-首次运行 启动.bat 会自动创建 .venv 并安装 requirements.txt。
+首次运行 full\启动.bat 会在 full\.venv 自动创建环境并安装 full/requirements.txt。
 
 二、精简版（服务器 / 多人共用）
 ==============================
-启动：双击 启动-精简版.bat  →  http://127.0.0.1:8767
+启动：双击 slim\启动-精简版.bat  →  http://127.0.0.1:8767
 功能：导入并切题、题库与配额、生成测试数据、按错解生成对抗数据、数据导出（JSON/CSV），
       以及教学层——建模探针、五步阶梯提示、样例解释校对、难度评估、问题反馈。
       不含完整版的题解、逐行代码解析与整题打包导出。
-数据：data/slim2.db
+数据：slim/data/slim2.db
 账号：管理员 autocode；学生用学号登录（一人一号，花名册由管理员导入）
-密码：管理员首次启动随机生成，写在 data/slim2-initial-password.txt，登录后请删除该文件。
-改密：.venv\Scripts\python.exe -m autocode.slim2.passwd
+密码：管理员首次启动随机生成，写在 slim/data/slim2-initial-password.txt，登录后请删除该文件。
+改密：slim\.venv\Scripts\python.exe -m autocode.slim2.passwd
 
 与完整版的实现差别（不是界面裁剪，是生成方式不同）：
   1. 切题只标行号，题面由程序从原文切片，模型改不了字；
@@ -38,8 +38,8 @@
 
 精简版首次使用
 --------------
-1. 双击 启动-精简版.bat，浏览器打开 http://127.0.0.1:8767
-2. 用户名 autocode；密码见 data/slim2-initial-password.txt
+1. 双击 slim\启动-精简版.bat，浏览器打开 http://127.0.0.1:8767
+2. 用户名 autocode；密码见 slim/data/slim2-initial-password.txt
 3. 顶部切到「导入」页：
    - 把 PDF / Word(.docx) / 图片(PNG·JPG·WebP) / TXT / Markdown 拖进虚线框，或点击选择；
      抽文字与切题一次完成，解析结果直接列出来
@@ -93,13 +93,13 @@
 8. 删除题目：草稿题直接删；已有数据的题需要输入题目名称确认，连同测试数据、
    对抗数据、提交记录一起清除，无法恢复。永久库里的题只有管理员能删，
    学生看到的是置灰的「仅管理员可删除」
-9. 不调模型的自测：.venv\Scripts\python.exe -m autocode.slim2.selftest
-10. 清空题库：关闭服务后删除 data/slim2.db，重启即重建空库
+9. 不调模型的自测：slim\.venv\Scripts\python.exe -m autocode.slim2.selftest
+10. 清空题库：关闭服务后删除 slim/data/slim2.db，重启即重建空库
 
 填自己的 API Key（精简版）
 --------------------------
 点右上角「设置」：
-  - API Key：只保存在服务器 data/slim2-settings.json（权限 600），接口只回传后 4 位
+  - API Key：只保存在服务器 slim/data/slim2-settings.json（权限 600），接口只回传后 4 位
   - Base URL / 模型：默认 https://api.deepseek.com/v1 + deepseek-flash
     （deepseek-chat 是旧型号名，实测生成测试数据时会把输出预算烧空，不要再用）
   - 「测试连接」会真发一次最小请求（约 0.5~1 秒），确认通了再保存
@@ -112,7 +112,7 @@
 默认只监听 127.0.0.1:8767。对外提供访问时：
 
   1. 前面加一层 HTTPS 反向代理（Caddy/nginx），后端仍绑回环；
-  2. 环境变量见 deploy/slim2.env.example，其中 ALLOWED_HOSTS 必须写上
+  2. 环境变量见 slim/deploy/slim2.env.example，其中 ALLOWED_HOSTS 必须写上
      用户浏览器里实际输入的主机名，否则会 403；
   3. 反代后面设置 AUTOCODE_SLIM2_TRUST_PROXY=1，否则全站请求都算同一个 IP，
      一个人错 5 次密码会让所有人锁 10 分钟；
