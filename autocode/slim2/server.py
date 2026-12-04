@@ -17,9 +17,9 @@ from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import auth
-from . import api, api_tutor, config, explain_check, jobs, user_llm
+from . import api, api_tutor, config, explain_check, jobs
 from .db import get_db
-from .llm_stage import StageError, StageRunner
+from .server_post import ApiPostMixin
 
 _DB: Any = None
 _LIMITER = auth.LoginLimiter()
@@ -134,7 +134,7 @@ def _cookie_token(handler: BaseHTTPRequestHandler) -> str:
     return ""
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(ApiPostMixin, BaseHTTPRequestHandler):
     server_version = "autoCodeData/2.0"
     protocol_version = "HTTP/1.1"
     #: 空闲连接多久断开。HTTP/1.1 是长连接，没有这个上限时浏览器挂着的空 socket
@@ -494,191 +494,6 @@ class Handler(BaseHTTPRequestHandler):
             "application/json; charset=utf-8",
             {"Set-Cookie": f"{config.COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"},
         )
-
-    def _api_post(self, path: str, payload: Dict[str, Any]) -> None:
-        if not self._session():
-            return self._fail(401, "AUTH_REQUIRED", "请先登录")
-        parts = [item for item in path.split("/") if item]
-
-        user = self._user()
-        role = auth.role_of(user)
-        if path == "/api/banks":
-            if role != "admin":
-                return self._fail(403, "FORBIDDEN", "只有管理员可以新建永久库")
-            self._audit("create_bank", str(payload.get("name") or "")[:80])
-            return self._result(api.create_bank(_db(), payload, role, user))
-        if path == "/api/import/text":
-            denied = api.bank_write_error(_db(), payload.get("bank_id"), role)
-            if denied:
-                return self._result(denied)
-            if not self._cap_left(user):
-                return self._cap_exhausted()
-            cfg = user_llm.config_for(_db(), user)
-            if cfg is None:
-                return self._no_key()
-            runner = StageRunner(_db(), budget=2, llm_config=cfg, user=user)
-            try:
-                return self._result(api.import_text(_db(), runner, payload, role))
-            except StageError as exc:
-                return self._fail(502, exc.code, str(exc))
-        if path == "/api/import/extract":
-            if not self._cap_left(user):
-                return self._cap_exhausted()
-            # 任何文件都可能要用模型（图片、扫描版 PDF），所以有 Key 就把 runner 备好；
-            # 没有 Key 也照常往下走——纯文本/Word/带文字层的 PDF 本来就不需要它。
-            # 不按后缀预判：后缀会骗人（截图存成 .dat、docx 改名 .doc），
-            # 真正的分派在 api 层按文件内容做。runner 建出来不调用就不花钱。
-            cfg = user_llm.config_for(_db(), user)
-            runner = StageRunner(_db(), budget=6, llm_config=cfg, user=user) if cfg is not None else None
-            try:
-                return self._result(api.import_extract(_db(), payload, runner))
-            except StageError as exc:
-                return self._fail(502, exc.code, str(exc))
-        if path == "/api/import/file":
-            denied = api.bank_write_error(_db(), payload.get("bank_id"), role)
-            if denied:
-                return self._result(denied)
-            if not self._cap_left(user):
-                return self._cap_exhausted()
-            cfg = user_llm.config_for(_db(), user)
-            if cfg is None:
-                return self._no_key()
-            runner = StageRunner(_db(), budget=2, llm_config=cfg, user=user)
-            try:
-                return self._result(api.import_file(_db(), runner, payload, role))
-            except StageError as exc:
-                return self._fail(502, exc.code, str(exc))
-        if path == "/api/settings":
-            return self._result(api.save_llm_settings(_db(), payload, user))
-        if path == "/api/feedback":
-            return self._result(api.create_feedback(
-                _db(), user, auth.display_name(_db(), user), payload
-            ))
-        if len(parts) == 4 and parts[:2] == ["api", "feedback"] and parts[3] == "replies":
-            return self._result(api.reply_feedback(
-                _db(), int(parts[2]), user, auth.role_of(user), payload
-            ))
-        if len(parts) == 4 and parts[:2] == ["api", "feedback"] and parts[3] == "close":
-            return self._result(api.close_feedback(
-                _db(), int(parts[2]), user, auth.role_of(user)
-            ))
-        if path == "/api/settings/test":
-            if not self._cap_left(user):
-                return self._cap_exhausted()
-            return self._result(api.probe_llm(_db(), payload, user))
-        if len(parts) == 4 and parts[:2] == ["api", "import"] and parts[3] == "confirm":
-            self._audit("confirm_import", str(parts[2]))
-            return self._result(api.confirm_import(
-                _db(), int(parts[2]), payload, role, self._user()
-            ))
-        if len(parts) == 4 and parts[:2] == ["api", "problems"]:
-            problem_id = int(parts[2])
-            payload = {**payload, "id": problem_id}
-            if parts[3] == "datasets":
-                if not self._cap_left(user):
-                    return self._cap_exhausted()
-                if user_llm.config_for(_db(), user) is None:
-                    return self._no_key()
-                self._audit("start_dataset", str(problem_id))
-                return self._result(api.start_dataset(_db(), payload, user))
-            if parts[3] == "submissions":
-                if not self._cap_left(user):
-                    return self._cap_exhausted()
-                if user_llm.config_for(_db(), user) is None:
-                    return self._no_key()
-                self._audit("start_adversarial", str(problem_id))
-                return self._result(api.start_adversarial(_db(), payload, user))
-            if parts[3] == "delete":
-                self._audit("delete_problem", str(problem_id), str(payload.get("confirm_title") or "")[:120])
-                return self._result(api.delete_problem(
-                    _db(), problem_id, str(payload.get("confirm_title") or ""), role, user
-                ))
-            if parts[3] == "restore-statement":
-                self._audit("restore_statement", str(problem_id))
-                return self._result(api.restore_statement(_db(), problem_id))
-            if parts[3] == "cancel":
-                return self._result(api.cancel_job(_db(), payload))
-            # ── 教学层：探针 ──
-            if parts[3] == "probe-start":
-                if not self._cap_left(user):
-                    return self._cap_exhausted()
-                cfg = user_llm.config_for(_db(), user)
-                if cfg is None:
-                    return self._no_key()
-                runner = StageRunner(_db(), problem_id=problem_id, budget=2,
-                                     llm_config=cfg, user=user)
-                self._audit("start_probe", str(problem_id))
-                try:
-                    return self._result(api_tutor.start_probe(_db(), runner, problem_id, user))
-                except StageError as exc:
-                    return self._fail(502, exc.code, str(exc))
-            if parts[3] == "probe-answer":
-                return self._result(api_tutor.probe_answer(_db(), problem_id, user, payload))
-            # ── 教学层：五步提示 ──
-            if parts[3] == "ladder-start":
-                if not self._cap_left(user):
-                    return self._cap_exhausted()
-                cfg = user_llm.config_for(_db(), user)
-                if cfg is None:
-                    return self._no_key()
-                runner = StageRunner(_db(), problem_id=problem_id, budget=2,
-                                     llm_config=cfg, user=user)
-                self._audit("start_ladder", str(problem_id))
-                try:
-                    return self._result(api_tutor.start_ladder(_db(), runner, problem_id, user))
-                except StageError as exc:
-                    return self._fail(502, exc.code, str(exc))
-            if parts[3] == "ladder-present":
-                return self._result(api_tutor.ladder_present(_db(), problem_id, user, payload))
-            if parts[3] == "ladder-answer":
-                # 判断级反应是一次运行期模型调用：有 Key 且有额度才建 runner；
-                # 没有就静默跳过反应，判定与放行结果不受影响。
-                react_runner = None
-                if self._cap_left(user):
-                    cfg = user_llm.config_for(_db(), user)
-                    if cfg is not None:
-                        react_runner = StageRunner(_db(), problem_id=problem_id, budget=1,
-                                                   llm_config=cfg, user=user)
-                return self._result(api_tutor.ladder_answer(
-                    _db(), problem_id, user, payload, react_runner))
-            if parts[3] == "ladder-l4":
-                if not self._cap_left(user):
-                    return self._cap_exhausted()
-                cfg = user_llm.config_for(_db(), user)
-                if cfg is None:
-                    return self._no_key()
-                runner = StageRunner(_db(), problem_id=problem_id, budget=1,
-                                     llm_config=cfg, user=user)
-                try:
-                    return self._result(api_tutor.give_l4(_db(), runner, problem_id, user))
-                except StageError as exc:
-                    return self._fail(502, exc.code, str(exc))
-            if parts[3] == "tutor-reset":
-                if auth.role_of(user) != "admin":
-                    return self._fail(403, "FORBIDDEN", "只有管理员可以重置教学状态")
-                self._audit("tutor_reset", str(problem_id))
-                return self._result(api_tutor.reset_tutor(_db(), problem_id, user, payload))
-            if parts[3] == "explain-check":
-                if auth.role_of(user) != "admin":
-                    return self._fail(403, "FORBIDDEN", "只有管理员可以跑样例解释验证")
-                if not self._cap_left(user):
-                    return self._cap_exhausted()
-                cfg = user_llm.config_for(_db(), user)
-                if cfg is None:
-                    return self._no_key()
-                runner = StageRunner(_db(), problem_id=problem_id, budget=2,
-                                     llm_config=cfg, user=user)
-                self._audit("explain_check", str(problem_id))
-                try:
-                    return self._result(explain_check.run_explain_check(
-                        _db(), runner, problem_id, user))
-                except StageError as exc:
-                    return self._fail(502, exc.code, str(exc))
-                except explain_check.ExplainError as exc:
-                    return self._result({"error": str(exc), "code": exc.code})
-        if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel":
-            return self._result(api.cancel_job_by_job(_db(), int(parts[2])))
-        return self._fail(404, "NOT_FOUND", "接口不存在")
 
     #: 连接级事件（读超时、客户端中途断开）：HTTP/1.1 长连接下这是**常态**，
     #: 175 个学生同时挂着页面就是每分钟几百次。这类事件不写日志：
