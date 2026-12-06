@@ -1080,6 +1080,8 @@ const S = {
   tab: 'data', layer: '', offset: 0, limit: 30,
   cases: { items: [], total: 0 },
   adv: [], advSubs: [],
+  // 验证代码（贴解法判题）：带 pid，换题自动失效
+  verify: null,
   // 教学层状态（探针 / 五步提示），换题即清
   probe: null, ladder: null, probeMsg: '', ladderMsg: '', ladderDraft: null, explainCheck: null, explainMsg: '',
   batchId: null, segments: [],
@@ -2042,7 +2044,67 @@ function renderDataTab(d) {
       <span class="range">${S.cases.total ? S.offset + 1 : 0}–${Math.min(S.offset + S.limit, S.cases.total)} / ${S.cases.total}</span>
       <button class="btn sm" id="prev" ${S.offset <= 0 ? 'disabled' : ''}>上一页</button>
       <button class="btn sm" id="next" ${S.offset + S.limit >= S.cases.total ? 'disabled' : ''}>下一页</button>
-    </div>`;
+    </div>
+    ${renderVerifyPanel()}`;
+}
+
+// ── 验证代码：贴解法 → 编译 → 拿题库测试数据逐条对拍（零模型调用） ──────────
+const VERIFY_LANG_TEXT = { python: 'Python', cpp: 'C++', c: 'C' };
+const VERIFY_MAX_CASES_TEXT = '12';  // 与后端 config.VERIFY_MAX_CASES 对齐
+
+function renderVerifyPanel() {
+  // 换题自动失效：验证状态带 pid，渲染前先核对
+  if (S.verify && S.verify.pid !== S.current) S.verify = null;
+  const v = S.verify || { pid: S.current, code: '', lang: 'python', running: false, msg: '', result: null };
+  const code = esc(v.code || '');
+
+  const rows = (v.result && v.result.results || []).map(item => {
+    const cls = item.verdict === 'AC' ? 'ok' : (item.verdict === 'SE' ? 'warn' : 'bad');
+    const note = item.note || (item.verdict === 'WA'
+      ? `期望 ${esc(String(item.expected_preview || '').slice(0, 60))} / 实得 ${esc(String(item.actual_preview || '').slice(0, 60))}`
+      : '');
+    return `<tr>
+      <td class="mono" style="color:var(--faint)">#${item.ordinal}</td>
+      <td><span class="pill plain">${esc(LAYER_TEXT[item.layer] || item.layer)}</span></td>
+      <td class="mono" style="color:var(--faint)">${esc(item.size_class || '—')}</td>
+      <td><span class="pill ${cls}">${esc(item.verdict)}</span></td>
+      <td class="mono" style="color:var(--faint)">${item.elapsed_ms} ms</td>
+      <td class="muted" style="font-size:12px">${note}</td>
+    </tr>`;
+  }).join('');
+
+  const summary = v.result ? `
+    <div style="margin:10px 0 4px; font-size:13px">
+      <b style="color:${v.result.all_pass ? 'var(--ok, #2e7d32)' : 'var(--bad, #b3261e)'}">
+        通过 ${v.result.passed} / ${v.result.total}</b>
+      ${v.result.capped ? `<span class="muted" style="font-size:12px">（只跑了前 ${v.result.total} 条，全量请导出 JSON/CSV 离线跑）</span>` : ''}
+    </div>
+    ${rows ? `<div class="table-wrap"><table>
+      <thead><tr><th style="width:52px">#</th><th style="width:76px">层</th><th style="width:76px">规模</th>
+      <th style="width:64px">判定</th><th style="width:80px">耗时</th><th>说明</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>` : ''}` : '';
+
+  const compileOut = v.compileOutput ? `
+    <div class="hint" style="color:var(--bad, #b3261e); margin-top:8px">编译器输出：</div>
+    <pre class="io" style="white-space:pre">${esc(v.compileOutput)}</pre>` : '';
+
+  return `<div class="panel" style="margin-top:14px">
+    <h3>验证代码</h3>
+    <div class="hint">贴一份解法，编译后拿这批测试数据逐条对拍。纯本地运行，不花模型额度；每次最多 ${VERIFY_MAX_CASES_TEXT} 条。</div>
+    <div style="display:flex; gap:8px; align-items:center; margin:8px 0">
+      <select id="verify-lang" style="width:120px">
+        ${Object.keys(VERIFY_LANG_TEXT).map(key =>
+          `<option value="${key}" ${v.lang === key ? 'selected' : ''}>${VERIFY_LANG_TEXT[key]}</option>`).join('')}
+      </select>
+      <button class="btn primary" id="btn-verify-code" ${v.running ? 'disabled' : ''}>
+        ${v.running ? '正在验证…' : '编译并验证'}</button>
+      <span class="muted" style="font-size:12px">${esc(v.msg || '')}</span>
+    </div>
+    <textarea id="verify-code" rows="9" spellcheck="false"
+      placeholder="// 把解法贴进来：读 stdin，答案写 stdout" style="width:100%; font:12.5px/1.6 var(--mono)">${code}</textarea>
+    ${compileOut}
+    ${summary}
+  </div>`;
 }
 
 function renderAdvTab(busy) {
@@ -2562,6 +2624,49 @@ function bindPager() {
     S.offset += S.limit;
     refreshDetail();
   });
+  bindVerifyPanel();
+}
+
+function bindVerifyPanel() {
+  // 验证面板：代码与语言选择随手记进状态（重渲染不丢）；按钮触发判题
+  if (!$('verify-code')) return;
+  if (!S.verify || S.verify.pid !== S.current) {
+    S.verify = { pid: S.current, code: '', lang: 'python', running: false, msg: '', result: null };
+  }
+  $('verify-code').addEventListener('input', (e) => { S.verify.code = e.target.value; });
+  $('verify-lang').addEventListener('change', (e) => { S.verify.lang = e.target.value; });
+  $('btn-verify-code').addEventListener('click', runVerify);
+}
+
+async function runVerify() {
+  if (!S.current || !S.verify) return;
+  const code = (S.verify.code || '').trim();
+  if (!code) {
+    S.verify.msg = '先贴一份解法代码';
+    renderDetail();
+    return;
+  }
+  S.verify.running = true;
+  S.verify.msg = '';
+  renderDetail();
+  try {
+    const result = await post(`/api/problems/${S.current}/verify-code`, {
+      code: S.verify.code, lang: S.verify.lang,
+    });
+    if (result.error) {
+      S.verify.msg = result.error;
+      S.verify.result = null;
+      S.verify.compileOutput = result.compile_output || '';
+    } else {
+      S.verify.msg = '';
+      S.verify.result = result;
+      S.verify.compileOutput = '';
+    }
+  } catch (error) {
+    S.verify.msg = error.message || '验证请求失败';
+  }
+  S.verify.running = false;
+  renderDetail();
 }
 
 // ── 生成任务 ────────────────────────────────────────────────────────────────

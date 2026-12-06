@@ -93,6 +93,11 @@ RUN_TIMEOUT_MS = 2_000
 #: 代码答案的单次运行上限。输入放宽到 64 KB（约 2 万个整数）后，
 #: Python 的 O(n log n) 仍很快，O(n²) 在 2 万规模上要几十秒；超时的条目标 failed 并丢弃。
 REFERENCE_TIMEOUT_MS = 30_000
+#: 验证代码（学生/老师贴自己的解法判题）：每次最多跑多少条 active 用例。
+#: 判题是抽查理解，不是全量评测；全量拿导出的 JSON/CSV 离线跑。
+VERIFY_MAX_CASES = 12
+#: 验证代码的单次运行上限：比参考解更紧——贴进来的代码不该依赖大输入才能算完。
+VERIFY_TIMEOUT_MS = 10_000
 
 LOGIN_MAX_FAILS = 5
 LOGIN_WINDOW_SEC = 300

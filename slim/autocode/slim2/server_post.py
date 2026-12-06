@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from . import api, api_tutor, auth, explain_check, user_llm
+from . import api, api_tutor, auth, explain_check, user_llm, verify_code
 from .llm_stage import StageError, StageRunner
 
 
@@ -164,7 +164,23 @@ class ApiPostMixin:
             return self._post_tutor_reset(problem_id, payload, user)
         if action == "explain-check":
             return self._post_explain_check(problem_id, user)
+        if action == "verify-code":
+            return self._post_verify_code(problem_id, payload, user)
         return self._fail(404, "NOT_FOUND", "接口不存在")
+
+    # ── 题目：验证代码 ──────────────────────────────────────────────────────
+
+    def _post_verify_code(
+        self, problem_id: int, payload: Dict[str, Any], user: str
+    ) -> None:
+        """编译贴入的解法代码，拿题库测试数据逐条对拍。
+
+        运行期零 LLM、不扣额度：安全守卫/执行/对拍全是本地确定性操作。
+        """
+        self._audit("verify_code", str(problem_id))
+        code = str(payload.get("code") or "")
+        lang = str(payload.get("lang") or "python")
+        return self._result(verify_code.verify_code(_db(), problem_id, code, lang))
 
     # ── 题目：教学层 ─────────────────────────────────────────────────────────
 
