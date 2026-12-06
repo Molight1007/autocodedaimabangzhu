@@ -449,8 +449,13 @@ def check_dataset(
         if claimed_size and claimed_size != size:
             size_mismatch += 1
         if layer == "boundary" and size not in ("tiny", "small"):
-            draft.warnings.append(f"第 {index} 条 boundary 实测 {tokens} 个元素（{size}），已丢弃")
-            continue
+            # boundary 的语义是退化结构（单元素/全相同/零值），模型常误读成
+            # “n 取约束上限”。输入本身合法，答案也会被代码执行验证——
+            # 改标 typical 留用，别因为标签错整条扔掉（202 元素≠坏数据）。
+            draft.warnings.append(
+                f"第 {index} 条 boundary 实测 {tokens} 个元素（{size}），已改标 typical"
+            )
+            layer = "typical"
 
         key = input_hash(data)
         if key in seen:

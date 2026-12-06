@@ -174,6 +174,22 @@ class TestDatasetClean(unittest.TestCase):
         self.assertTrue(draft.ok, str(draft.fatal))
         self.assertEqual([item["input"] for item in draft.items], ["3\n1 2 3\n"])
 
+    def test_oversize_boundary_is_relabelled_typical(self) -> None:
+        """boundary 误用大输入只改标 typical 留用：数据合法，扔掉会把批次拖下下限。"""
+        data = "200\n" + " ".join(["5"] * 200) + "\n"  # 202 个 token → medium
+        draft = _clean(_payload(cases=[
+            _case("boundary", data, "", "n 取约束上限（模型误读）"),
+            _case("boundary", "3\n1 2 3\n", "3\n", "真正的边界"),
+            _case("typical", "3\n4 5 6\n", "6\n", "普通一条"),
+        ]))
+        self.assertTrue(draft.ok, draft.fatal)
+        self.assertEqual(len(draft.items), 3)
+        relabelled = [i for i in draft.items if i["input"] == data]
+        self.assertEqual(len(relabelled), 1)
+        self.assertEqual(relabelled[0]["layer"], "typical")
+        self.assertEqual(relabelled[0]["size_class"], "medium")
+        self.assertIn("已改标 typical", "；".join(draft.warnings))
+
     def test_missing_expected_output_is_usable(self) -> None:
         """v6 起 D2 只出输入；答案由代码执行补上，校验器不能把这种批次判死。"""
         draft = _clean(_payload(cases=[
