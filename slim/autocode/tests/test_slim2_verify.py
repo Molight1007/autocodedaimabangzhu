@@ -148,6 +148,31 @@ class VerifyCodeTests(_Base):
         result = verify_code.verify_code(self.db, self.problem_id, ok, lang="cpp")
         self.assertTrue(result["all_pass"], result.get("error"))
 
+    def test_cpp_dangerous_call_blocked(self) -> None:
+        """C++ 不走 Python AST：语法合法但调 system() 的要被文本守卫拦下。"""
+        evil = (
+            "#include <stdlib.h>\nint main() { system(\"shutdown /s\"); return 0; }\n"
+        )
+        result = verify_code.verify_code(self.db, self.problem_id, evil, lang="cpp")
+        self.assertEqual(result["code"], "UNSAFE")
+        self.assertIn("system", result["error"])
+
+    def test_cpp_normal_code_not_blocked_by_guard(self) -> None:
+        """正常 C++ 代码不应被守卫拦（无编译器环境下也应走到 CE/NO_CASES 之后的路径）。"""
+        from autocode.engine.runner import probe_compiler
+
+        self._case(1, "1 2\n", "3\n")
+        ok = "#include <iostream>\nint main() { std::cout << 1; }\n"
+        result = verify_code.verify_code(self.db, self.problem_id, ok, lang="cpp")
+        # 没编译器 → PREPARE_FAILED 或 COMPILE_ERROR；有编译器 → 正常判题。任何情况都不是 UNSAFE。
+        self.assertNotEqual(result.get("code"), "UNSAFE", result.get("error"))
+
+    def test_python_syntax_error_message(self) -> None:
+        """Python 语法错误报人话：第 N 行：invalid syntax。"""
+        result = verify_code.verify_code(self.db, self.problem_id, "a = 1\nb = = 2\n")
+        self.assertEqual(result["code"], "UNSAFE")
+        self.assertIn("第 2 行", result["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

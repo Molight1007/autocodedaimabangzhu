@@ -25,7 +25,7 @@ from ..engine.runner import (
     release_program,
     run_prepared,
 )
-from ..engine.sandbox.agent_guard import check_code_safety
+from ..engine.sandbox.agent_guard import check_c_family_safety, check_code_safety
 from . import config
 from .validators import compare_output
 
@@ -66,7 +66,12 @@ def verify_code(db: Any, problem_id: int, code: str, lang: str = "python") -> Di
     source = str(code or "")
     if len(source.strip()) < 10:
         return {"error": "代码为空或过短", "code": "EMPTY_CODE"}
-    violation = check_code_safety(source)
+    # 守卫按语言分流：Python 走 AST 静态检查；C/C++ 是编译型语法，
+    # Python AST 必然解析失败，只做文本级危险调用拦截，语法问题交给真编译（CE）。
+    if engine_lang == LANG_PYTHON:
+        violation = check_code_safety(source)
+    else:
+        violation = check_c_family_safety(source)
     if violation is not None:
         return {
             "error": f"代码未通过安全守卫（{violation.rule}：{violation.detail[:160]}）",

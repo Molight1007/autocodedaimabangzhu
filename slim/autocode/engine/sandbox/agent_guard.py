@@ -78,6 +78,9 @@ def check_code_safety(
     try:
         tree = ast.parse(code or "", mode="exec")
     except SyntaxError as e:
+        # (<unknown>, line N) 对用户没信息量，翻译成人话：第 N 行：msg
+        if e.lineno:
+            return GuardViolation(rule="syntax_error", detail=f"第 {e.lineno} 行：{e.msg}")
         return GuardViolation(rule="syntax_error", detail=str(e))
 
     modules = set(blocked_modules or DEFAULT_BLOCKED_MODULES)
@@ -112,4 +115,37 @@ def check_code_safety(
         if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
             return GuardViolation(rule="blocked_dunder_attr", detail=node.attr)
 
+    return None
+
+
+#: C/C++ 不走 Python AST，用文本级匹配拦危险调用。
+#: 带括号匹配调用形态，避开注释里出现单词的误伤。
+DEFAULT_C_BLOCKED_CALL_PATTERNS = (
+    "system(",
+    "popen(",
+    "fork(",
+    "execle(",
+    "execlp(",
+    "execl(",
+    "execvpe(",
+    "execvp(",
+    "execve(",
+    "execv(",
+    "_spawn(",
+    "CreateProcess",
+    "WinExec",
+    "ShellExecute",
+)
+
+
+def check_c_family_safety(code: str) -> Optional[GuardViolation]:
+    """C/C++ 源码轻量守卫：文本级拦危险调用（进程/命令执行类）。
+
+    C 系语法不能用 Python AST 解析；文件读写（fopen/fwrite）不拦——
+    只读不删、且执行环境本身有超时与进程树回收兜底。
+    """
+    text = str(code or "")
+    for pat in DEFAULT_C_BLOCKED_CALL_PATTERNS:
+        if pat in text:
+            return GuardViolation(rule="blocked_call", detail=pat.rstrip("("))
     return None
