@@ -176,11 +176,13 @@ class ApiPostMixin:
         """编译贴入的解法代码，拿题库测试数据逐条对拍。
 
         运行期零 LLM、不扣额度：安全守卫/执行/对拍全是本地确定性操作。
+        判错结果（UNSAFE/CE/WA…）不是接口错误而是**判题结论**，恒回 200 带
+        `error` 字段——走 _result 的 400 映射会让前端拿不到编译器输出。
         """
         self._audit("verify_code", str(problem_id))
         code = str(payload.get("code") or "")
         lang = str(payload.get("lang") or "python")
-        return self._result(verify_code.verify_code(_db(), problem_id, code, lang))
+        return self._json(verify_code.verify_code(_db(), problem_id, code, lang), 200)
 
     # ── 题目：教学层 ─────────────────────────────────────────────────────────
 
