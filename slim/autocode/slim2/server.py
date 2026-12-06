@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import auth
 from . import api, api_tutor, config, explain_check, jobs
+from . import server_post as _server_post
 from .db import get_db
 from .server_post import ApiPostMixin
 
@@ -74,6 +75,10 @@ def _db() -> Any:
     if _DB is None:
         _DB = get_db()
     return _DB
+
+# 拆文件补漏（2026-12-06）：server_post.ApiPostMixin 的 POST 分支全部引用模块级 _db，
+# 但拆分时没有同步注入，导致所有 POST 接口 NameError 500。调用期才解析名字，启动期注入即可。
+_server_post._db = _db
 
 
 def _client_ip(handler: BaseHTTPRequestHandler) -> str:
