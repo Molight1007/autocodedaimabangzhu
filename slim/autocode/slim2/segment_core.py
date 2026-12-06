@@ -315,36 +315,67 @@ def adapt_statement_keep_lines(statement: str) -> str:
     return statement
 
 
+def _strip_wrapped_line_numbers(lines: List[str]) -> Optional[List[str]]:
+    """变体 A'：行号独立成行，且一个逻辑行可能被 PDF 折成多个物理行。
+
+    实测案例（CSP33 相似度计算 样例3）：文章一行太长被 PDF 折成两行，
+    行号 1/2/3 与物理行交错（"1\\n15 15\\n2\\nThou…\\ngaudy spring\\n3\\nShall…"），
+    旧的"严格两行交替"模式在第 5 行断裂，整块放弃剥离 → 行号混进输入，
+    代码答案把首行 "1" 当 n 读，样例必然不符。
+
+    识别条件（全部满足才剥，绝不"看起来像就剥"）：
+    - 行号 1..k 依次出现（整行短纯数字，1..999），k ≥ 3；
+    - 首个行号之前没有任何内容行；
+    - 每个行号之后、下一个行号之前至少有一行内容（折行的续行都算内容）；
+    - 最后一个行号之后至少有一行内容。
+    满足则只删行号行，其余行（含折行）原样保留；不满足返回 None。
+    """
+    nonempty = [i for i, ln in enumerate(lines) if ln.strip()]
+    if len(nonempty) < 6:  # k≥3 个行号 + 至少 3 行内容
+        return None
+    candidates: Dict[int, List[int]] = {}
+    for i in nonempty:
+        s = lines[i].strip()
+        if s.isdigit() and len(s) <= 3:
+            candidates.setdefault(int(s), []).append(i)
+    chosen: List[int] = []
+    prev = -1
+    k = 1
+    total = len(lines)
+    while True:
+        hits = [i for i in candidates.get(k, []) if i > prev]
+        if not hits:
+            break
+        idx = hits[0]
+        nxt = [i for i in candidates.get(k + 1, []) if i > idx]
+        if nxt and not any(idx < i < nxt[0] for i in nonempty):
+            break  # 两个行号紧挨着（中间没有内容）：不是行号模式，放弃
+        chosen.append(idx)
+        prev = idx
+        k += 1
+    if len(chosen) < 3:
+        return None
+    if any(i < chosen[0] for i in nonempty):
+        return None  # 首个行号之前还有内容：不是行号
+    if not any(i > chosen[-1] for i in nonempty):
+        return None  # 末号之后没有内容：孤立的 1..k 更像真数据
+    drop = set(chosen)
+    return [ln for i, ln in enumerate(lines) if i not in drop]
+
+
 def strip_sample_line_numbers(text: str) -> str:
     """剥除样例输入/输出里混进来的行号。
 
     CSP 官方题面的样例带行号（左侧灰色小数字），PDF 抽取后变成两种形态：
-      变体 A：行号独立成行，与内容行交替（"1\\n5 3\\n2\\n1 2 3 0 4…"）
+      变体 A：行号独立成行（逻辑行可能被折成多个物理行，见 `_strip_wrapped_line_numbers`）
       变体 B：行号与内容同行（"1  5 3"）
     只有整块构成严格 1..k 序列且覆盖所有非空行时才剥，否则原样返回——
     输入数据本身就可能以数字开头，绝不能"看起来像就剥"。
     """
     lines = str(text or "").split("\n")
-    # 变体 A：行号行与内容行严格交替
-    seq: List[str] = []
-    expected = 1
-    i, n, consumed = 0, len(lines), 0
-    while i < n:
-        s = lines[i].strip()
-        if not s:
-            i += 1
-            continue
-        if s == str(expected) and i + 1 < n and lines[i + 1].strip():
-            seq.append(lines[i + 1])
-            expected += 1
-            consumed += 2
-            i += 2
-            continue
-        consumed += 1
-        i += 1
-        break
-    if expected - 1 >= 3 and consumed == sum(1 for ln in lines if ln.strip()):
-        return "\n".join(seq)
+    cleaned = _strip_wrapped_line_numbers(lines)
+    if cleaned is not None:
+        return "\n".join(cleaned)
     # 变体 B：每行首 token 恰为 1..k
     parts = [ln.split() for ln in lines if ln.strip()]
     if len(parts) >= 3 and all(

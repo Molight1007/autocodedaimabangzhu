@@ -96,6 +96,45 @@ class TestStripSampleLineNumbers(unittest.TestCase):
         text = "1\n5 3\n2\n1 2 3 0 4\n3\n1 3\n4\n2 3 4"
         self.assertEqual(strip_sample_line_numbers(text), "5 3\n1 2 3 0 4\n1 3\n2 3 4")
 
+    def test_variant_a_wrapped_logical_lines(self) -> None:
+        """CSP33 实测案例：逻辑行被 PDF 折成两个物理行，行号与物理行交错。
+
+        "1\\n15 15\\n2\\nThou…\\ngaudy spring\\n3\\nShall…\\nmore temperate"——
+        旧实现遇到续行 "gaudy spring" 就断，整块放弃剥离，行号混进输入后
+        代码答案把 "1" 当 n 读，样例必然不符（2026-12-06 数据生成失败根因）。
+        """
+        text = (
+            "1\n15 15\n2\nThou that art now the worlds fresh ornament And only"
+            " herald to the\ngaudy spring\n3\nShall I compare thee to a summers"
+            " day Thou art more lovely and\nmore temperate"
+        )
+        self.assertEqual(
+            strip_sample_line_numbers(text),
+            "15 15\nThou that art now the worlds fresh ornament And only herald"
+            " to the\ngaudy spring\nShall I compare thee to a summers day Thou"
+            " art more lovely and\nmore temperate",
+        )
+
+    def test_short_sequence_kept(self) -> None:
+        # 只有 1、2 两个号：太短，宁可不剥（真输出可能就是这几行数字）
+        text = "1\n2\n2\n13"
+        self.assertEqual(strip_sample_line_numbers(text), text)
+
+    def test_consecutive_numbers_kept(self) -> None:
+        # 行号紧挨着（1、2、3 中间没有内容行）：更像真实数据，不剥
+        text = "1\n2\n3\n4 5\n6 7\n8 9"
+        self.assertEqual(strip_sample_line_numbers(text), text)
+
+    def test_content_before_first_number_kept(self) -> None:
+        # 首个行号之前还有内容行：不是行号模式
+        text = "hello\n1\na\n2\nb\n3\nc"
+        self.assertEqual(strip_sample_line_numbers(text), text)
+
+    def test_no_content_after_last_number_kept(self) -> None:
+        # 以行号数字结尾（末号之后没有内容）：更像真数据，不剥
+        text = "1\n15 15\n2\n1 2 3\n3"
+        self.assertEqual(strip_sample_line_numbers(text), text)
+
     def test_variant_b_inline_number_prefix(self) -> None:
         text = "1  5 3\n2  1 2 3 0 4\n3  1 3"
         self.assertEqual(strip_sample_line_numbers(text), "5 3\n1 2 3 0 4\n1 3")
