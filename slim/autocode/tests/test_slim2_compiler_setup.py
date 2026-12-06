@@ -56,8 +56,26 @@ class CompilerSetupTests(_Base):
 
     def test_status_shape(self) -> None:
         result = compiler_setup.status(self.db)
-        for key in ("cpp", "c", "saved", "winget", "installing", "phase", "log_tail"):
+        for key in ("cpp", "c", "saved", "winget", "installing", "phase",
+                    "progress", "log_tail"):
             self.assertIn(key, result)
+
+    def test_mirror_urls_default_appends_origin(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AUTOCODE_GH_MIRROR", None)
+            urls = compiler_setup._mirror_urls()
+        self.assertTrue(urls[-1].startswith("https://github.com/"))
+        self.assertTrue(urls[-1].endswith(compiler_setup.WINLIBS_ASSET))
+        self.assertGreaterEqual(len(urls), 2)  # 至少一个镜像 + 原链
+
+    def test_mirror_urls_env_override(self) -> None:
+        env = {"AUTOCODE_GH_MIRROR": "https://m1.example, https://m2.example/"}
+        with mock.patch.dict(os.environ, env):
+            urls = compiler_setup._mirror_urls()
+        self.assertEqual(len(urls), 3)
+        self.assertTrue(urls[0].startswith("https://m1.example/https://github.com/"))
+        self.assertTrue(urls[1].startswith("https://m2.example/https://github.com/"))
+        self.assertTrue(urls[2].startswith("https://github.com/"))
 
     def test_locate_persists_when_found(self) -> None:
         exe = Path(self._tmp.name) / "g++.exe"

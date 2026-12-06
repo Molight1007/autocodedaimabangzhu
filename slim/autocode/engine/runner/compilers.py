@@ -161,8 +161,8 @@ def compile_cpp(
 ) -> ProcResult:
     """编译源码；返回 `ProcResult`（rc==0 即成功，stderr 为编译器原文，回填 CE 信息）。
 
-    注意：`-std` 只对 g++/gcc 生效；`-static` 在 MinGW 上会让 exe 变大但更可控，
-    这里不加（编译时长优先）。`-O2` 与评测机口径一致。
+    注意：`-std` 只对 g++/gcc 生效；`-static` 让 exe 自包含（不依赖编译器
+    随包 DLL，详见上方 argv 注释）。`-O2` 与评测机口径一致。
     """
     info = probe_compiler(family)
     if info is None:
@@ -172,6 +172,10 @@ def compile_cpp(
         info.path,
         "-O2",
         f"-std={std}",
+        # -static：winlibs/MinGW 便携版编译的 exe 依赖随包 DLL（libstdc++-6 等），
+        # 子进程 PATH 里没有就 rc=127 起不来（2026-12-06 实测）；静态链入后
+        # exe 自包含，对程序行为与输出零影响，只多花一两秒编译、exe 大一点。
+        "-static",
         "-o",
         str(exe_path),
         str(src_path),

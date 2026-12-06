@@ -18,6 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
 LOG_DIR = ROOT / "logs" / "slim2"
+#: 编译器自动安装的落位（WinLibs 解压到这里，D 盘项目内，不污染系统）
+COMPILER_DIR = DATA_DIR / "compilers"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SCHEMA_FILE = Path(__file__).resolve().parent / "schema.sql"
 

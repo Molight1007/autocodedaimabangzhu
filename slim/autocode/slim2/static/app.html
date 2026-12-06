@@ -2651,12 +2651,23 @@ function renderCompilerStatus(s) {
   if (!el) { stopCompilerPoll(); return; }
   if (s.installing) {
     const tail = (s.log_tail || []).slice(-6).join('\n');
+    const pct = s.phase === 'downloading' ? Math.min(100, Math.round(s.progress || 0)) : null;
+    const phaseText = s.phase === 'downloading' ? '下载中'
+      : s.phase === 'installing' ? '解压中' : s.phase === 'winget' ? 'winget 安装中（原链，较慢）' : '处理中';
+    const bar = pct === null ? '' : `
+      <div style="margin-top:6px; display:flex; align-items:center; gap:8px">
+        <div style="flex:1; height:6px; background:#eef1f6; border-radius:999px; overflow:hidden">
+          <div style="width:${pct}%; height:100%; background:var(--accent, #334eac); border-radius:999px"></div>
+        </div>
+        <span class="mono" style="font-size:12px; color:var(--faint)">${pct}%</span>
+      </div>`;
     el.innerHTML = `
       <div style="display:flex; gap:10px; align-items:center">
         <span class="spinner"></span>
         <b>正在安装编译器</b>
-        <span class="muted" style="font-size:12px">约 200MB，视网速几分钟，装完自动识别；可切到别的标签页，这里会自己刷新</span>
+        <span class="muted" style="font-size:12px">${phaseText} · 约 264MB，装完自动识别；可切到别的标签页，这里会自己刷新</span>
       </div>
+      ${bar}
       ${tail ? `<pre class="io" style="white-space:pre; max-height:120px; overflow:auto">${esc(tail)}</pre>` : ''}`;
     if (!compilerPollTimer) compilerPollTimer = setInterval(refreshCompilerStatus, 2000);
     return;
