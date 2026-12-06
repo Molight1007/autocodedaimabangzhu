@@ -1833,6 +1833,8 @@ function renderDetail() {
         测试数据<span class="count">${d.total_cases}</span></button>
       <button class="tab ${S.tab === 'adv' ? 'active' : ''}" data-tab="adv">
         对抗数据<span class="count">${S.adv.length}</span></button>
+      <button class="tab ${S.tab === 'verify' ? 'active' : ''}" data-tab="verify">
+        验证代码</button>
       <button class="tab ${S.tab === 'tutor' ? 'active' : ''}" data-tab="tutor">
         做题辅助</button>
     </div>
@@ -1842,9 +1844,12 @@ function renderDetail() {
   $('job-adversarial').outerHTML = jobLine(advJobState, '对抗数据', 'adversarial');
 
   $('tab-body').innerHTML = S.tab === 'data' ? renderDataTab(d)
-    : S.tab === 'adv' ? renderAdvTab(busy) : renderTutorTab(d);
+    : S.tab === 'adv' ? renderAdvTab(busy)
+    : S.tab === 'verify' ? renderVerifyPanel()
+    : renderTutorTab(d);
   bindDetail();
   if (S.tab === 'data') bindPager();
+  if (S.tab === 'verify') bindVerifyPanel();
 }
 
 function elapsedText(seconds, startedAt) {
@@ -2044,8 +2049,7 @@ function renderDataTab(d) {
       <span class="range">${S.cases.total ? S.offset + 1 : 0}–${Math.min(S.offset + S.limit, S.cases.total)} / ${S.cases.total}</span>
       <button class="btn sm" id="prev" ${S.offset <= 0 ? 'disabled' : ''}>上一页</button>
       <button class="btn sm" id="next" ${S.offset + S.limit >= S.cases.total ? 'disabled' : ''}>下一页</button>
-    </div>
-    ${renderVerifyPanel()}`;
+    </div>`;
 }
 
 // ── 验证代码：贴解法 → 编译 → 拿题库测试数据逐条对拍（零模型调用） ──────────
@@ -2088,9 +2092,10 @@ function renderVerifyPanel() {
     <div class="hint" style="color:var(--bad, #b3261e); margin-top:8px">编译器输出：</div>
     <pre class="io" style="white-space:pre">${esc(v.compileOutput)}</pre>` : '';
 
-  return `<div class="panel" style="margin-top:14px">
+  return `<div class="panel">
     <h3>验证代码</h3>
     <div class="hint">贴一份解法，编译后拿这批测试数据逐条对拍。纯本地运行，不花模型额度；每次最多 ${VERIFY_MAX_CASES_TEXT} 条。</div>
+    <div id="compiler-status" class="hint" style="margin:6px 0"><span class="muted" style="font-size:12px">编译器状态检测中…</span></div>
     <div style="display:flex; gap:8px; align-items:center; margin:8px 0">
       <select id="verify-lang" style="width:120px">
         ${Object.keys(VERIFY_LANG_TEXT).map(key =>
@@ -2624,7 +2629,80 @@ function bindPager() {
     S.offset += S.limit;
     refreshDetail();
   });
-  bindVerifyPanel();
+}
+
+// ── 编译器状态：检测 / 自动安装（winget WinLibs）────────────────────────────
+let compilerPollTimer = null;
+
+function stopCompilerPoll() {
+  if (compilerPollTimer) { clearInterval(compilerPollTimer); compilerPollTimer = null; }
+}
+
+function compilerBit(name, info) {
+  if (!info) return `<span class="pill bad">${name} 未找到</span>`;
+  const short = String(info.version || '').split('(')[0].trim();
+  return `<span class="pill ok">${name} 可用</span>
+    <span class="muted" style="font-size:12px; max-width:420px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap"
+      title="${esc(info.path)}">${esc(short)} · ${esc(info.path)}</span>`;
+}
+
+function renderCompilerStatus(s) {
+  const el = $('compiler-status');
+  if (!el) { stopCompilerPoll(); return; }
+  if (s.installing) {
+    const tail = (s.log_tail || []).slice(-6).join('\n');
+    el.innerHTML = `
+      <div style="display:flex; gap:10px; align-items:center">
+        <span class="spinner"></span>
+        <b>正在安装编译器</b>
+        <span class="muted" style="font-size:12px">约 200MB，视网速几分钟，装完自动识别；可切到别的标签页，这里会自己刷新</span>
+      </div>
+      ${tail ? `<pre class="io" style="white-space:pre; max-height:120px; overflow:auto">${esc(tail)}</pre>` : ''}`;
+    if (!compilerPollTimer) compilerPollTimer = setInterval(refreshCompilerStatus, 2000);
+    return;
+  }
+  stopCompilerPoll();
+  const found = s.cpp || s.c;
+  const actions = `
+    <button class="btn sm" id="btn-compiler-locate">重新检测</button>
+    ${!found && s.winget ? `<button class="btn sm primary" id="btn-compiler-install">自动安装编译器</button>` : ''}`;
+  if (found) {
+    el.innerHTML = `<div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
+      ${compilerBit('C++', s.cpp)} ${compilerBit('C', s.c)} ${actions}</div>`;
+  } else {
+    el.innerHTML = `<div>
+      <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
+        ${compilerBit('C++', null)} ${compilerBit('C', null)} ${actions}</div>
+      <div class="muted" style="font-size:12px; margin-top:4px">
+        ${s.winget
+          ? '点「自动安装编译器」用 winget 装 WinLibs（免管理员，装完自动识别）；如果你已经装过 MinGW，点「重新检测」，或重启服务让它扫到。'
+          : '本机没有 winget：请手动安装 MinGW-w64（WinLibs / MSYS2 均可）后点「重新检测」。'}</div>
+      ${s.error ? `<div class="hint" style="color:var(--bad, #b3261e)">上次安装失败：${esc(s.error)}</div>` : ''}
+    </div>`;
+  }
+  const locate = $('btn-compiler-locate');
+  if (locate) locate.addEventListener('click', async () => {
+    locate.disabled = true;
+    try { renderCompilerStatus(await post('/api/compiler/locate', {})); }
+    catch (error) { toast(error.message); locate.disabled = false; }
+  });
+  const install = $('btn-compiler-install');
+  if (install) install.addEventListener('click', async () => {
+    install.disabled = true;
+    try {
+      const next = await post('/api/compiler/install', {});
+      renderCompilerStatus(next);
+      if (next.installing) toast('开始安装，装完自动识别');
+      else if (next.error) toast(next.error);
+    } catch (error) { toast(error.message); install.disabled = false; }
+  });
+}
+
+async function refreshCompilerStatus() {
+  if (!$('compiler-status')) { stopCompilerPoll(); return; }
+  try {
+    renderCompilerStatus(await api('/api/compiler'));
+  } catch (error) { /* 标签页可能已切走或网络瞬断：静默 */ }
 }
 
 function bindVerifyPanel() {
@@ -2636,6 +2714,7 @@ function bindVerifyPanel() {
   $('verify-code').addEventListener('input', (e) => { S.verify.code = e.target.value; });
   $('verify-lang').addEventListener('change', (e) => { S.verify.lang = e.target.value; });
   $('btn-verify-code').addEventListener('click', runVerify);
+  refreshCompilerStatus();
 }
 
 async function runVerify() {
@@ -2657,6 +2736,8 @@ async function runVerify() {
       S.verify.msg = result.error;
       S.verify.result = null;
       S.verify.compileOutput = result.compile_output || '';
+      // 报错是缺编译器 → 顺手刷一次状态区，用户装好了就不用手动再点
+      if (String(result.error).includes('缺少编译器')) refreshCompilerStatus();
     } else {
       S.verify.msg = '';
       S.verify.result = result;

@@ -17,7 +17,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import auth
-from . import api, api_tutor, config, explain_check, jobs
+from . import api, api_tutor, compiler_setup, config, explain_check, jobs
 from . import server_post as _server_post
 from .db import get_db
 from .server_post import ApiPostMixin
@@ -74,6 +74,11 @@ def _db() -> Any:
     global _DB
     if _DB is None:
         _DB = get_db()
+        # 启动首建连接时恢复上次保存的编译器路径（app_settings → 环境变量）
+        try:
+            compiler_setup.apply_saved_env(_DB)
+        except Exception:  # noqa: BLE001 —— 老库没 app_settings 表也不挡启动
+            pass
     return _DB
 
 # 拆文件补漏（2026-12-06）：server_post.ApiPostMixin 的 POST 分支全部引用模块级 _db，
@@ -373,6 +378,8 @@ class Handler(ApiPostMixin, BaseHTTPRequestHandler):
             ))
         if path == "/api/settings":
             return self._json(api.llm_settings(_db(), self._user()))
+        if path == "/api/compiler":
+            return self._json(compiler_setup.status(_db()))
         if path == "/api/feedback":
             user = self._user()
             return self._json(api.list_feedback(

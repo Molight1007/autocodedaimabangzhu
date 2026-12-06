@@ -26,11 +26,17 @@ COMPILE_TIMEOUT_MS = 20_000
 # Windows 常见安装位（含本机实测路径），仅作兜底；不存在则忽略。
 _COMMON_SEARCH_DIRS: tuple[str, ...] = (
     r"D:\mingw\bin",
+    r"D:\mingw64\bin",
+    r"D:\msys64\mingw64\bin",
     r"C:\mingw64\bin",
     r"C:\mingw32\bin",
     r"C:\MinGW\bin",
     r"C:\msys64\mingw64\bin",
     r"C:\TDM-GCC-64\bin",
+    r"C:\Strawberry\c\bin",
+    r"C:\Dev-Cpp\MinGW64\bin",
+    r"C:\Program Files (x86)\Dev-Cpp\MinGW64\bin",
+    r"C:\Program Files\CodeBlocks\MinGW\bin",
     r"C:\Program Files\mingw-w64\mingw64\bin",
     r"C:\Program Files (x86)\mingw-w64\mingw64\bin",
 )
@@ -51,9 +57,46 @@ class CompilerInfo:
 _PROBE_CACHE: Dict[str, Optional[CompilerInfo]] = {}
 
 
-def _candidate_paths(names: tuple[str, ...]) -> list[str]:
+def _winget_candidates(names: tuple[str, ...]) -> list[str]:
+    """扫描 winget 便携包目录（WinLibs / MinGW 系），找到编译器 exe 就返回。
+
+    winget 装 zip 型便携包（如 BrechtSanders.WinLibs）解到
+    `%LOCALAPPDATA%\\Microsoft\\WinGet\\Packages\\<包名>\\` 下，不进 PATH。
+    只翻包名含 winlibs/mingw/gcc 的目录，避免全盘 rglob。
+    """
+    base = (
+        Path(os.environ.get("LOCALAPPDATA") or "")
+        / "Microsoft" / "WinGet" / "Packages"
+    )
+    if not base.is_dir():
+        return []
     found: list[str] = []
-    override = os.environ.get("AUTOCODE_CPP_COMPILER", "").strip()
+    try:
+        packages = list(base.iterdir())
+    except OSError:
+        return []
+    for pkg in packages:
+        if not pkg.is_dir():
+            continue
+        low = pkg.name.lower()
+        if "winlibs" not in low and "mingw" not in low and "gcc" not in low:
+            continue
+        for name in names:
+            try:
+                for hit in pkg.rglob(name):
+                    if hit.is_file():
+                        found.append(str(hit))
+                        break
+            except OSError:
+                continue
+    return found
+
+
+def _candidate_paths(names: tuple[str, ...], family: str = "g++") -> list[str]:
+    found: list[str] = []
+    # g++ 用 AUTOCODE_CPP_COMPILER，gcc 用 AUTOCODE_C_COMPILER（各自独立指定）。
+    env_key = "AUTOCODE_CPP_COMPILER" if family == "g++" else "AUTOCODE_C_COMPILER"
+    override = os.environ.get(env_key, "").strip()
     if override:
         found.append(override)
     for name in names:
@@ -65,6 +108,8 @@ def _candidate_paths(names: tuple[str, ...]) -> list[str]:
             candidate = Path(base) / name
             if candidate.exists():
                 found.append(str(candidate))
+    for name in names:
+        found.extend(_winget_candidates((name,)))
     # 去重保序
     seen: set[str] = set()
     unique: list[str] = []
@@ -92,13 +137,18 @@ def probe_compiler(family: str) -> Optional[CompilerInfo]:
         return _PROBE_CACHE[family]
     names = ("g++.exe", "g++") if family == "g++" else ("gcc.exe", "gcc")
     info: Optional[CompilerInfo] = None
-    for path in _candidate_paths(names):
+    for path in _candidate_paths(names, family):
         version = _read_version(path)
         if version:
             info = CompilerInfo(family=family, path=path, version=version)
             break
     _PROBE_CACHE[family] = info
     return info
+
+
+def invalidate_probe_cache() -> None:
+    """清空探测缓存（安装/找到新编译器后调用，让下一次 probe 重新扫）。"""
+    _PROBE_CACHE.clear()
 
 
 def compile_cpp(

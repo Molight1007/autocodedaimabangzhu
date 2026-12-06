@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from . import api, api_tutor, auth, explain_check, user_llm, verify_code
+from . import api, api_tutor, auth, compiler_setup, explain_check, user_llm, verify_code
 from .llm_stage import StageError, StageRunner
 
 
@@ -42,6 +42,13 @@ class ApiPostMixin:
             ))
         if path == "/api/settings/test":
             return self._post_settings_test(payload, user)
+        # 编译器检测 / 自动安装：纯本地操作，不花额度、不扣配额
+        if path == "/api/compiler/locate":
+            self._audit("compiler_locate")
+            return self._json(compiler_setup.locate_compiler(_db()), 200)
+        if path == "/api/compiler/install":
+            self._audit("compiler_install")
+            return self._json(compiler_setup.start_install(_db()), 200)
         if len(parts) == 4 and parts[:2] == ["api", "import"] and parts[3] == "confirm":
             self._audit("confirm_import", str(parts[2]))
             return self._result(api.confirm_import(
