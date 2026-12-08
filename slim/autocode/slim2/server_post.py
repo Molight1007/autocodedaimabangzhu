@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from . import api, api_tutor, auth, compiler_setup, explain_check, user_llm, verify_code
+from . import api, api_tutor, auth, compiler_setup, explain_check, ta_chat, user_llm, verify_code
 from .llm_stage import StageError, StageRunner
 
 
@@ -173,6 +173,8 @@ class ApiPostMixin:
             return self._post_explain_check(problem_id, user)
         if action == "verify-code":
             return self._post_verify_code(problem_id, payload, user)
+        if action in ("ta-ask", "ta-clear"):
+            return self._post_problem_ta(problem_id, action, payload, user)
         return self._fail(404, "NOT_FOUND", "接口不存在")
 
     # ── 题目：验证代码 ──────────────────────────────────────────────────────
@@ -192,6 +194,26 @@ class ApiPostMixin:
         return self._json(verify_code.verify_code(_db(), problem_id, code, lang), 200)
 
     # ── 题目：教学层 ─────────────────────────────────────────────────────────
+
+    def _post_problem_ta(
+        self, problem_id: int, action: str, payload: Dict[str, Any], user: str
+    ) -> None:
+        """助教问答：提问走一次模型调用（计额度）；清空是本地操作不花钱。"""
+        if action == "ta-clear":
+            return self._result(ta_chat.ta_clear(_db(), problem_id, user))
+        if not self._cap_left(user):
+            return self._cap_exhausted()
+        cfg = user_llm.config_for(_db(), user)
+        if cfg is None:
+            return self._no_key()
+        runner = StageRunner(_db(), problem_id=problem_id, budget=1,
+                             llm_config=cfg, user=user)
+        try:
+            return self._result(ta_chat.ta_ask(_db(), runner, problem_id, user, payload))
+        except StageError as exc:
+            return self._fail(502, exc.code, str(exc))
+        except ta_chat.TaError as exc:
+            return self._fail(400, exc.code, str(exc))
 
     def _post_problem_probe(
         self, problem_id: int, action: str, payload: Dict[str, Any], user: str

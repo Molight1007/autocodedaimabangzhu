@@ -86,6 +86,7 @@ SLIM_LADDER_L4 = "slim_ladder_L4"
 SLIM_EXPLAIN_CHECK = "slim_explain_check"
 SLIM_REACT = "slim_react"
 SLIM_JUDGE = "slim_judge"
+SLIM_TA_CHAT = "slim_ta_chat"
 
 TEMPLATE_NAMES: tuple[str, ...] = (
     SPEC, GENERATOR, REF_SOLUTION, BRUTE, HINTS, PARSER, SOLUTION_PLAN, EXPLANATION, REF_AGENT,
@@ -96,6 +97,7 @@ TEMPLATE_NAMES: tuple[str, ...] = (
     SLIM_ADVERSARIAL,
     SLIM_ADVERSARIAL_REVIEW, SLIM_VISION,
     SLIM_PROBE, SLIM_LADDER, SLIM_LADDER_L4, SLIM_EXPLAIN_CHECK, SLIM_REACT, SLIM_JUDGE,
+    SLIM_TA_CHAT,
 )
 
 # L1~L3 明令禁止输出代码（模板里写死，本处仅作代码侧复核口径）

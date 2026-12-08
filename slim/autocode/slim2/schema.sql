@@ -479,3 +479,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
+
+-- 助教问答留痕：按题按人存对话（role: user / ta）
+CREATE TABLE IF NOT EXISTS ta_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  problem_id INTEGER NOT NULL,
+  user TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_ta_messages_pid_user ON ta_messages(problem_id, user, id);

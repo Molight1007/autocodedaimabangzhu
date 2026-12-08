@@ -17,7 +17,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import auth
-from . import api, api_tutor, compiler_setup, config, explain_check, jobs
+from . import api, api_tutor, compiler_setup, config, explain_check, jobs, ta_chat
 from . import server_post as _server_post
 from .db import get_db
 from .server_post import ApiPostMixin
@@ -411,6 +411,9 @@ class Handler(ApiPostMixin, BaseHTTPRequestHandler):
                 return self._json(api_tutor.probe_status(_db(), problem_id, user))
             if len(parts) == 4 and parts[3] == "ladder":
                 return self._json(api_tutor.ladder_status(_db(), problem_id, user))
+            # 助教问答历史（只读，不花额度）
+            if len(parts) == 4 and parts[3] == "ta-chat":
+                return self._json(ta_chat.ta_history(_db(), problem_id, user))
             if len(parts) == 4 and parts[3] == "explain-check":
                 return self._json(explain_check.explain_status(_db(), problem_id))
             if len(parts) == 4 and parts[3] == "export":

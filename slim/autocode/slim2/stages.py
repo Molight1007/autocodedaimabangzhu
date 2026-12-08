@@ -108,6 +108,12 @@ PROBE = StageSpec(
 LADDER = StageSpec(
     "T2", loader.SLIM_LADDER, "v1", 0.2, 8192, 120, 1, "slim_ladder", thinking="disabled"
 )
+#: 助教问答（T3）：自由对话，一次一问。温度 0.3：解释措辞可以活一点，
+#: 但事实（题意、样例数字）不能编。关思考：问答是解释不是长链推理。
+TA_CHAT = StageSpec(
+    "T3", loader.SLIM_TA_CHAT, "v1", 0.3, 4096, 120, 1, "slim_ta_chat",
+    thinking="disabled",
+)
 #: L4 运行期调用：要看学生代码指一处错，一次一调。
 #: v2：附带弯路回顾——复盘学生此前在梯子上被拦下的回答（review 字段）。
 LADDER_L4 = StageSpec(

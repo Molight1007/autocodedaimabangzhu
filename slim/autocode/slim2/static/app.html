@@ -1835,6 +1835,8 @@ function renderDetail() {
         对抗数据<span class="count">${S.adv.length}</span></button>
       <button class="tab ${S.tab === 'verify' ? 'active' : ''}" data-tab="verify">
         验证代码</button>
+      <button class="tab ${S.tab === 'ta' ? 'active' : ''}" data-tab="ta">
+        问助教</button>
       <button class="tab ${S.tab === 'tutor' ? 'active' : ''}" data-tab="tutor">
         做题辅助</button>
     </div>
@@ -1846,10 +1848,12 @@ function renderDetail() {
   $('tab-body').innerHTML = S.tab === 'data' ? renderDataTab(d)
     : S.tab === 'adv' ? renderAdvTab(busy)
     : S.tab === 'verify' ? renderVerifyPanel()
+    : S.tab === 'ta' ? renderTaTab()
     : renderTutorTab(d);
   bindDetail();
   if (S.tab === 'data') bindPager();
   if (S.tab === 'verify') bindVerifyPanel();
+  if (S.tab === 'ta') bindTaPanel();
 }
 
 function elapsedText(seconds, startedAt) {
@@ -2653,6 +2657,149 @@ function bindPager() {
     S.offset += S.limit;
     refreshDetail();
   });
+}
+
+// ── 问助教：与本题相关的自由问答，按题按人留痕 ─────────────────────────────
+
+// 轻量 Markdown：助教回答的渲染只覆盖它会产出的形态（代码围栏/行内代码/加粗/
+// 标题/列表/段落），全部先转义再拼标签，不做任何 HTML 注入面。
+function renderTaMarkdown(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let codeBuf = null;
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, '<code class="mono">$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  for (const raw of lines) {
+    const fence = /^\s*```(\w*)\s*$/.exec(raw);
+    if (fence) {
+      if (codeBuf) {
+        out.push(`<pre class="io" style="white-space:pre">${esc(codeBuf.text)}</pre>`);
+        codeBuf = null;
+      } else {
+        codeBuf = { lang: fence[1] || '', text: '' };
+      }
+      continue;
+    }
+    if (codeBuf) { codeBuf.text += (codeBuf.text ? '\n' : '') + raw; continue; }
+    const s = raw.trim();
+    if (!s) continue;
+    const h = /^(#{1,4})\s+(.*)$/.exec(s);
+    if (h) { out.push(`<div style="font-weight:bold; margin-top:6px">${inline(h[2])}</div>`); continue; }
+    const li = /^\s*(?:[-*]|\d+[.)])\s+(.*)$/.exec(raw);
+    if (li) { out.push(`<div style="padding-left:16px">• ${inline(li[1])}</div>`); continue; }
+    out.push(`<p style="margin:4px 0">${inline(s)}</p>`);
+  }
+  if (codeBuf) out.push(`<pre class="io" style="white-space:pre">${esc(codeBuf.text)}</pre>`);
+  return out.join('\n');
+}
+
+// 换题即换对话：状态带 pid，渲染前核对
+function taState() {
+  if (!S.ta || S.ta.pid !== S.current) {
+    S.ta = { pid: S.current, messages: null, sending: false, draft: '', msg: '', loaded: false };
+  }
+  return S.ta;
+}
+
+async function loadTaHistory(force) {
+  const ta = taState();
+  if (ta.loaded && !force) return;
+  if (ta.loading) return;
+  ta.loading = true;
+  try {
+    const result = await api(`/api/problems/${ta.pid}/ta-chat`);
+    if (ta.pid !== S.current) return;   // 请求期间切了题：丢弃
+    ta.messages = result.messages || [];
+    ta.loaded = true;
+    if (S.tab === 'ta') renderDetail();
+  } catch (error) {
+    ta.msg = error.message || '读取问答记录失败';
+    if (S.tab === 'ta') renderDetail();
+  } finally {
+    ta.loading = false;
+  }
+}
+
+function renderTaTab() {
+  const ta = taState();
+  if (!ta.loaded) loadTaHistory();
+  const messages = ta.messages || [];
+  const bubbles = messages.map(m => {
+    const isUser = m.role === 'user';
+    const time = String(m.created_at || '').slice(11, 16);
+    return `<div style="display:flex; justify-content:${isUser ? 'flex-end' : 'flex-start'}; margin:6px 0">
+      <div style="max-width:82%; background:${isUser ? 'var(--accent, #334eac)' : '#fff'};
+        color:${isUser ? '#fff' : 'var(--ink, #1c2333)'}; border:${isUser ? 'none' : '1px solid var(--line, #dde3ee)'};
+        border-radius:10px; padding:8px 12px; font-size:14px; line-height:1.6">
+        ${isUser ? esc(m.content) : renderTaMarkdown(m.content)}
+        ${time ? `<div style="font-size:11px; opacity:.6; text-align:${isUser ? 'right' : 'left'}; margin-top:4px">${time}</div>` : ''}
+      </div></div>`;
+  }).join('');
+
+  return `<div class="panel">
+    <h3>问助教</h3>
+    <div class="hint">就这道题随便问：题意、思路方向、复杂度、代码报错、为什么没过。每问一次花一次模型调用，对话按人留痕。</div>
+    <div id="ta-thread" style="max-height:420px; overflow:auto; margin:10px 0; padding:4px">
+      ${bubbles || `<div class="muted" style="font-size:13px; padding:16px 0; text-align:center">还没有对话。试试「这道题的输入格式里，第二行的两个数分别是什么？」</div>`}
+    </div>
+    <div style="display:flex; gap:8px; align-items:flex-start">
+      <textarea id="ta-input" rows="3" placeholder="想问什么就打什么，Enter 发送，Shift+Enter 换行"
+        style="flex:1; font:13px/1.6 var(--mono)">${esc(ta.draft || '')}</textarea>
+      <div style="display:flex; flex-direction:column; gap:6px">
+        <button class="btn primary" id="btn-ta-ask" ${ta.sending ? 'disabled' : ''}>
+          ${ta.sending ? '助教思考中…' : '发送'}</button>
+        <button class="btn ghost" id="btn-ta-clear" ${ta.sending || !messages.length ? 'disabled' : ''}>清空对话</button>
+      </div>
+    </div>
+    <div class="muted" style="font-size:12px; margin-top:6px">${esc(ta.msg || '')}</div>
+  </div>`;
+}
+
+function bindTaPanel() {
+  if (!$('ta-input')) return;
+  const ta = taState();
+  const input = $('ta-input');
+  input.addEventListener('input', (e) => { ta.draft = e.target.value; });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); taSend(); }
+  });
+  $('btn-ta-ask').addEventListener('click', taSend);
+  $('btn-ta-clear').addEventListener('click', async () => {
+    if (!confirm('清空这道题的问答记录？')) return;
+    try { await post(`/api/problems/${ta.pid}/ta-clear`, {}); } catch (_) { /* 404 兼容旧接口 */ }
+    await loadTaHistory(true);
+    ta.msg = '';
+    renderDetail();
+  });
+  const thread = $('ta-thread');
+  if (thread) thread.scrollTop = thread.scrollHeight;
+}
+
+async function taSend() {
+  const ta = taState();
+  const question = (ta.draft || '').trim();
+  if (!question || ta.sending) return;
+  ta.sending = true;
+  ta.msg = '';
+  ta.messages = ta.messages || [];
+  ta.messages.push({ role: 'user', content: question, created_at: '' });  // 乐观插入
+  ta.draft = '';
+  renderDetail();
+  try {
+    const result = await post(`/api/problems/${ta.pid}/ta-ask`, { question });
+    if (result.error) {
+      ta.messages.pop();   // 回滚乐观插入
+      ta.msg = result.error;
+    } else {
+      await loadTaHistory(true);   // 服务端留痕为准，回读补时间戳
+    }
+  } catch (error) {
+    ta.messages.pop();
+    ta.msg = error.message || '提问失败';
+  }
+  ta.sending = false;
+  if (S.tab === 'ta' && S.ta && S.ta.pid === ta.pid) renderDetail();
 }
 
 // ── 编译器状态：检测 / 自动安装（winget WinLibs）────────────────────────────
