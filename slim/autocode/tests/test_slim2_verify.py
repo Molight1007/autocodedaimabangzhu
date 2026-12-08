@@ -109,11 +109,86 @@ class VerifyCodeTests(_Base):
         self.assertEqual(result["total"], 1)
 
     def test_capped_at_max_cases(self) -> None:
+        # 全是 typical：层配额 6 + 兜底上限 → 不会超过层配额之和
         for i in range(config.VERIFY_MAX_CASES + 2):
             self._case(i + 1, f"{i} 1\n", f"{i + 1}\n")
         result = verify_code.verify_code(self.db, self.problem_id, AB_CODE)
         self.assertTrue(result["capped"])
-        self.assertEqual(result["total"], config.VERIFY_MAX_CASES)
+        self.assertEqual(
+            result["total"],
+            min(config.VERIFY_MAX_CASES, config.VERIFY_LAYER_CAPS["typical"]),
+        )
+
+    def test_layer_quota_selection(self) -> None:
+        """按层配额选取：样例/边界优先全保，一般规模截断到配额。"""
+        for i in range(3):
+            self._case(i + 1, f"{i} 1\n", f"{i + 1}\n", layer="sample")
+        for i in range(10):
+            self._case(10 + i, f"{i} 2\n", f"{i + 2}\n", layer="boundary")
+        for i in range(8):
+            self._case(100 + i, f"{i} 3\n", f"{i + 3}\n", layer="typical")
+        result = verify_code.verify_code(self.db, self.problem_id, AB_CODE)
+        self.assertNotIn("error", result)
+        self.assertTrue(result["all_pass"])
+        self.assertEqual(result["total"], 3 + 8 + 6)  # sample 全保 + boundary 全保 + typical 截 6
+        layers = result["layers"]
+        self.assertEqual(layers["sample"]["total"], 3)
+        self.assertEqual(layers["boundary"]["total"], 8)
+        self.assertEqual(layers["typical"]["total"], 6)
+
+    def test_stress_picks_largest_inputs(self) -> None:
+        """stress 层按输入大小取：极限检验的意义在最大的输入上。"""
+        import re
+
+        sizes = [10, 500, 100, 300]
+        for i, n in enumerate(sizes):
+            data = f"1 1\n{'0 ' * n}\n"
+            self._case(50 + i, data, "0\n", layer="stress", size="large")
+        result = verify_code.verify_code(self.db, self.problem_id, AB_CODE)
+        self.assertNotIn("error", result)
+        stress_rows = [r for r in result["results"] if r["layer"] == "stress"]
+        self.assertEqual(len(stress_rows), config.VERIFY_LAYER_CAPS["stress"])
+
+        def true_len(preview: str) -> int:
+            m = re.search(r"共 (\d+) 字符", preview)
+            return int(m.group(1)) if m else len(preview)
+
+        # 选中的必须是最大的两条（500、300 个数 → 输入 1005/605 字符，含首行与换行）；
+        # 若按 ordinal 选会错拿 10/500，这条断言同时防住两种实现。
+        self.assertEqual(sorted(true_len(r["input_preview"]) for r in stress_rows), [605, 1005])
+
+    def test_csp_scoring_partial(self) -> None:
+        """CSP 计分：每测试点等分 100 分，WA/TLE/RE 该点 0 分。"""
+        self._case(1, "1 2\n", "3\n", layer="sample")
+        self._case(2, "2 3\n", "5\n", layer="sample")
+        self._case(3, "-1 0\n", "-1\n", layer="boundary")
+        self._case(4, "0 0\n", "0\n", layer="typical")
+        # 4 个测试点 → per_point=25；全挂 → 0 分；全过 → 100 分
+        result = verify_code.verify_code(self.db, self.problem_id, "print(999)\n")
+        self.assertEqual(result["score"], 0)
+        self.assertEqual(result["per_point"], 25)
+        result = verify_code.verify_code(self.db, self.problem_id, AB_CODE)
+        self.assertEqual(result["score"], 100)
+        # 只对前两个（a>=1 才算和）：case1/case2 过，case3/case4 挂 → 2×25=50
+        half_code = (
+            "import sys\na, b = map(int, sys.stdin.read().split())\n"
+            "print(a + b if a >= 1 else 999)\n"
+        )
+        result = verify_code.verify_code(self.db, self.problem_id, half_code)
+        self.assertEqual(result["passed"], 2)
+        self.assertEqual(result["score"], 50)
+        self.assertEqual(result["layers"]["sample"], {"total": 2, "passed": 2})
+        self.assertEqual(result["layers"]["boundary"], {"total": 1, "passed": 0})
+
+    def test_score_full_pass_no_rounding_loss(self) -> None:
+        """8 个测试点 per_point=12，全过 8×12=96≠100——全过必须仍计满分。"""
+        for i in range(19):
+            self._case(i + 1, f"{i} 1\n", f"{i + 1}\n", layer="boundary")
+        result = verify_code.verify_code(self.db, self.problem_id, AB_CODE)
+        self.assertEqual(result["total"], config.VERIFY_LAYER_CAPS["boundary"])
+        self.assertTrue(result["all_pass"])
+        self.assertEqual(result["score"], 100)
+        self.assertLess(result["passed"] * result["per_point"], 100)  # 确认确实除不尽
 
     def test_bad_lang(self) -> None:
         result = verify_code.verify_code(self.db, self.problem_id, AB_CODE, lang="java")

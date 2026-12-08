@@ -2054,7 +2054,8 @@ function renderDataTab(d) {
 
 // ── 验证代码：贴解法 → 编译 → 拿题库测试数据逐条对拍（零模型调用） ──────────
 const VERIFY_LANG_TEXT = { python: 'Python', cpp: 'C++', c: 'C' };
-const VERIFY_MAX_CASES_TEXT = '12';  // 与后端 config.VERIFY_MAX_CASES 对齐
+// CSP 风格分层汇总徽标：样例在前，从易到难
+const VERIFY_LAYER_ORDER = ['sample', 'boundary', 'trap', 'typical', 'stress'];
 
 function renderVerifyPanel() {
   // 换题自动失效：验证状态带 pid，渲染前先核对
@@ -2077,12 +2078,24 @@ function renderVerifyPanel() {
     </tr>`;
   }).join('');
 
+  const layerChips = v.result && v.result.layers ? VERIFY_LAYER_ORDER
+    .filter(k => v.result.layers[k])
+    .map(k => {
+      const s = v.result.layers[k];
+      const full = s.passed === s.total;
+      return `<span class="pill ${full ? 'ok' : 'bad'}" style="font-size:12px">` +
+        `${esc(LAYER_TEXT[k] || k)} ${s.passed}/${s.total}</span>`;
+    }).join(' ') : '';
+
+  const score = v.result ? v.result.score : 0;
+  const scoreColor = score === 100 ? 'var(--ok, #2e7d32)' : (score >= 60 ? '#b8860b' : 'var(--bad, #b3261e)');
   const summary = v.result ? `
-    <div style="margin:10px 0 4px; font-size:13px">
-      <b style="color:${v.result.all_pass ? 'var(--ok, #2e7d32)' : 'var(--bad, #b3261e)'}">
-        通过 ${v.result.passed} / ${v.result.total}</b>
-      ${v.result.capped ? `<span class="muted" style="font-size:12px">（只跑了前 ${v.result.total} 条，全量请导出 JSON/CSV 离线跑）</span>` : ''}
+    <div style="margin:10px 0 4px; display:flex; gap:14px; align-items:center; flex-wrap:wrap">
+      <span style="font-size:22px; font-weight:700; color:${scoreColor}">${score}<span style="font-size:13px; color:var(--faint)"> / 100</span></span>
+      <span class="muted" style="font-size:12px">CSP 计分：${v.result.total} 个测试点，每个 ${v.result.per_point} 分（全过计满分）</span>
+      ${v.result.capped ? `<span class="muted" style="font-size:12px">（按层抽样了 ${v.result.total} 条，全量请导出 JSON/CSV 离线跑）</span>` : ''}
     </div>
+    ${layerChips ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin:0 0 6px">${layerChips}</div>` : ''}
     ${rows ? `<div class="table-wrap"><table>
       <thead><tr><th style="width:52px">#</th><th style="width:76px">层</th><th style="width:76px">规模</th>
       <th style="width:64px">判定</th><th style="width:80px">耗时</th><th>说明</th></tr></thead>
@@ -2094,7 +2107,7 @@ function renderVerifyPanel() {
 
   return `<div class="panel">
     <h3>验证代码</h3>
-    <div class="hint">贴一份解法，编译后拿这批测试数据逐条对拍。纯本地运行，不花模型额度；每次最多 ${VERIFY_MAX_CASES_TEXT} 条。</div>
+    <div class="hint">贴一份解法，按 CSP 测试点口径判分。用例按层抽样：样例、边界、陷阱优先全保，一般规模抽样，极限大输入必选；纯本地运行，不花模型额度。</div>
     <div id="compiler-status" class="hint" style="margin:6px 0"><span class="muted" style="font-size:12px">编译器状态检测中…</span></div>
     <div style="display:flex; gap:8px; align-items:center; margin:8px 0">
       <select id="verify-lang" style="width:120px">
