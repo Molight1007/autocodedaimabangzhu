@@ -2264,6 +2264,9 @@ function renderProbePanel() {
   const passedMap = { found: '找出', reteach: '三轮代填', exempt: '免检放行' };
   const passed = (probe.passed || []).map(x => `<span class="pill plain">${esc(passedMap[x] || x)}</span>`).join(' ');
   const tiers = probe.tiers || {};
+  // 全免检放行 = 用户永远没机会答题，档位永远不会降级——必须告诉用户怎么恢复
+  const allExempt = Object.keys(tiers).length > 0 &&
+    [1, 2, 3, 4].every(i => tiers[i] === 'exempt');
   const active = probe.active_layer;
   const answering = !probe.done && active <= 4 ? `
     <div class="probe-answer">
@@ -2285,7 +2288,9 @@ function renderProbePanel() {
   const doneNote = probe.done ? `
     <div class="job done"><span class="job-ico">${ICONS.check}</span>
       <div>四栏探针全部通过。${passed ? `各层结果：${passed}` : ''}　${esc(probe.state_type)}态：${esc(probe.state_type_note)}</div>
-    </div>` : '';
+    </div>
+    ${allExempt ? `<div class="notice warn">四层都处于免检档位（历史连击），本次探针直接放行、没有实际作答。
+      要重新练习，用上方管理栏的「档位也清零」把档位恢复成详查。</div>` : ''}` : '';
   return `
     <div class="panel">
       <h3>建模探针 · ${esc(probe.state_type)}态</h3>
@@ -2439,6 +2444,7 @@ function renderTutorTab() {
   const adminBar = S.role === 'admin' ? `
     <div class="row" style="justify-content:flex-end; margin-bottom:8px">
       <button class="btn ghost" id="btn-tutor-reset">重置本题教学记录</button>
+      <button class="btn ghost" id="btn-tutor-reset-tiers">档位也清零</button>
       <button class="btn ghost" id="btn-tutor-reset-full">连包一起重建</button>
       <span class="muted" style="font-size:12px">演示/复测用；两个学生的账号的档案不受影响</span>
     </div>` : '';
@@ -2488,6 +2494,11 @@ function bindTutorTab() {
   if (resetBtn) resetBtn.addEventListener('click', () => {
     if (!confirm('重置本题探针与提示的进度和留痕？档位档案保留。')) return;
     tutorAction('tutor-reset', { full: false }, true);
+  });
+  const resetTiers = $('btn-tutor-reset-tiers');
+  if (resetTiers) resetTiers.addEventListener('click', () => {
+    if (!confirm('把你账号的探针档位（四层连击/免检）全部清回「详查」？\n免检层会被重新考，适合档位锁死后恢复或重新演示。')) return;
+    tutorAction('tutor-reset', { full: false, tiers: true }, true);
   });
   const resetFull = $('btn-tutor-reset-full');
   if (resetFull) resetFull.addEventListener('click', () => {

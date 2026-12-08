@@ -28,6 +28,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from . import config  # noqa: F401  （超时分钟数后续可挪进 config；先保留导入口径）
+from .api_common import _now
 from .tutor_common import (
     ATTRIBUTIONS,
     COLLAPSED_FROM,
@@ -87,13 +88,16 @@ from .tutor_probe import (
 )
 
 
-def reset_tutor(db: Any, problem_id: int, user: str, full: bool = False) -> Dict[str, Any]:
+def reset_tutor(db: Any, problem_id: int, user: str, full: bool = False,
+                tiers: bool = False) -> Dict[str, Any]:
     """重置一道题的教学状态（管理员操作，用于演示与复测）。
 
     默认只清"进度与留痕"：probe_progress / probe_records / hint_states / hint_log，
     保留 probe_packs / hint_packs（不用再花一次模型调用）。
     full=True 连包一起删，下次「开始探针」「生成提示包」会重新生成。
-    档位 probe_tiers 是跨题档案，一律不动。
+    档位 probe_tiers 是跨题档案，默认不动；tiers=True 时把**该用户**的
+    四层档位全部清回详查（streak=0）——免检层没有"答错降级"的触发源，
+    免检一次即永久免检，档位锁死后这是唯一的恢复口（2026-12-08 实测踩坑）。
     """
     pid = int(problem_id)
     row = db.query_one("SELECT id FROM problems WHERE id=?", (pid,))
@@ -107,5 +111,11 @@ def reset_tutor(db: Any, problem_id: int, user: str, full: bool = False) -> Dict
         if full:
             conn.execute("DELETE FROM probe_packs WHERE problem_id=?", (pid,))
             conn.execute("DELETE FROM hint_packs WHERE problem_id=?", (pid,))
-    _ = user
-    return {"ok": True, "reset": "full" if full else "progress"}
+        if tiers:
+            conn.execute(
+                "UPDATE probe_tiers SET streak=0, tier='detail', updated_at=?"
+                " WHERE user=?",
+                (_now(), str(user)),
+            )
+    return {"ok": True, "reset": "full" if full else "progress",
+            "tiers_reset": bool(tiers)}

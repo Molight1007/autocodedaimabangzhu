@@ -196,6 +196,37 @@ class TestProbe(TutorTestBase):
         )
         self.assertEqual([r["outcome"] for r in outcomes], ["exempt"] * 4)
 
+    def test_tier_lockout_recovered_by_tiers_reset(self) -> None:
+        """全免检后 start_probe 直接全过 = 档位锁死（免检没有自动降级触发源）。
+        reset_tutor(tiers=True) 是唯一恢复口：档位清回详查，重新开始从第 1 层作答。"""
+        for name in ("题 A", "题 B"):
+            pid = self._problem(name)
+            tutor.ensure_probe_pack(self.db, self._runner({"slim_probe": GOOD_PROBE}, pid), pid)
+            for item in ({"layer": 1, "error_type": "missing"}, {"layer": 2, "error_type": "missing"},
+                         {"layer": 3, "error_type": "missing"}, {"layer": 4, "error_type": "redundant"}):
+                tutor.probe_answer(self.db, pid, STU, item)
+        third = self._problem("题 C")
+        result = tutor.start_probe(self.db, self._runner({"slim_probe": GOOD_PROBE}, third), third, STU)
+        self.assertTrue(result["probe"]["done"])  # 锁死复现：四层免检直接放行
+
+        # 普通重置救不了：档位保留，重新开始照样全过
+        tutor.reset_tutor(self.db, third, STU, full=False, tiers=False)
+        result = tutor.start_probe(self.db, self._runner({"slim_probe": GOOD_PROBE}, third), third, STU)
+        self.assertTrue(result["probe"]["done"])
+
+        # tiers=True：档位清回详查，同一道题重新开始就要真作答
+        tutor.reset_tutor(self.db, third, STU, full=False, tiers=True)
+        rows = self.db.query_all(
+            "SELECT tier, streak FROM probe_tiers WHERE user=? ORDER BY layer", (STU,)
+        )
+        self.assertEqual([(r["tier"], r["streak"]) for r in rows],
+                         [("detail", 0)] * 4)
+        result = tutor.start_probe(self.db, self._runner({"slim_probe": GOOD_PROBE}, third), third, STU)
+        self.assertFalse(result["probe"]["done"])
+        self.assertEqual(result["probe"]["active_layer"], 1)
+        answer = tutor.probe_answer(self.db, third, STU, {"layer": 1, "error_type": "missing"})
+        self.assertEqual(answer["verdict"], "found")
+
     def test_planted_content_hidden_from_other_fields(self) -> None:
         pid = self._problem()
         tutor.ensure_probe_pack(self.db, self._runner({"slim_probe": GOOD_PROBE}, pid), pid)

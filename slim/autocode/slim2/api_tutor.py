@@ -73,4 +73,5 @@ def give_l4(
 
 def reset_tutor(db: Any, problem_id: int, user: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     full = bool(payload.get("full"))
-    return _tutor_call(tutor.reset_tutor, db, int(problem_id), str(user), full)
+    tiers = bool(payload.get("tiers"))
+    return _tutor_call(tutor.reset_tutor, db, int(problem_id), str(user), full, tiers)
