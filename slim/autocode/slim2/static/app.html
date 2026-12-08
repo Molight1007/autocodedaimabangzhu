@@ -2665,9 +2665,9 @@ function stopCompilerPoll() {
 function compilerBit(name, info) {
   if (!info) return `<span class="pill bad">${name} 未找到</span>`;
   const short = String(info.version || '').split('(')[0].trim();
+  // 路径不外显（悬停可看），只报版本
   return `<span class="pill ok">${name} 可用</span>
-    <span class="muted" style="font-size:12px; max-width:420px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap"
-      title="${esc(info.path)}">${esc(short)} · ${esc(info.path)}</span>`;
+    ${short ? `<span class="muted" style="font-size:12px" title="${esc(info.path)}">${esc(short)}</span>` : ''}`;
 }
 
 function renderCompilerStatus(s) {
