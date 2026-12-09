@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict
@@ -123,6 +124,8 @@ def main() -> int:
     if not STATIC.exists():
         print(f"找不到前端页面：{STATIC}", file=sys.stderr)
         return 1
+    # 桌面版页面是 file://，插图必须由 api 层改写成 data URI；这个标记只在本进程里有效。
+    os.environ.setdefault("AUTOCODE_DESKTOP", "1")
     # 桌面版没有 HTTP 服务，调度线程要在这里起：否则第一题跑完后，排队的第二题不会自动开始
     api.ensure_job_scheduler()
     webview.create_window(

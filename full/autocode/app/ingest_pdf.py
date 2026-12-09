@@ -37,6 +37,7 @@ from .pdf_figures import (
     line_ranges,
     render_page_jpeg,
 )
+from .pdf_layout import HIDDEN_SIZE_MAX, hidden_texts, page_text
 
 #: PDF 导入与 md 导入共用 `CSP` 这个 source：两者是同一套题库，
 #: 用不同 source 会让 `(source, source_id)` 去重失效，同一道题被重复录入。
@@ -138,7 +139,7 @@ def extract_pdf_text(path: Path | str) -> str:
     """抽取 PDF 纯文本。pymupdf 是硬依赖（见 requirements.txt）。"""
     pymupdf = _pymupdf()
     with pymupdf.open(str(path)) as doc:
-        return "\n".join(page.get_text() for page in doc)
+        return "\n".join(page_text(page) for page in doc)
 
 
 def _numbered(lines: Sequence[str]) -> str:
@@ -615,7 +616,16 @@ def ingest_pdf_file(
     with pymupdf.open(str(file_path)) as doc:
         # 逐页抽文本并清页眉页脚；切题与页-行映射都用这份清洗后的文本，
         # 否则图块归属校验会拿清洗前的行号去比清洗后的题号区间，整批误杀。
-        page_texts = [_drop_page_furniture(page.get_text()) for page in doc]
+        page_texts = []
+        for index, pg in enumerate(doc):
+            page_texts.append(_drop_page_furniture(page_text(pg)))
+            hidden = hidden_texts(pg)
+            if hidden:
+                warnings.append(
+                    f"第 {index + 1} 页含隐形文字（≤{HIDDEN_SIZE_MAX:.0f}pt），"
+                    f"已从题面丢弃 {sum(len(x) for x in hidden)} 字："
+                    f"{''.join(hidden)[:40]}…"
+                )
         text = "\n".join(page_texts)
         # CSS 前缀要在拿到正文后才能定（文件名里没有编号时靠「第 N 次认证」兜底）
         stem = _source_prefix(raw_stem, text)

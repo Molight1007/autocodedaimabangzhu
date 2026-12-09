@@ -630,21 +630,34 @@ def _upsert_samples(db: Database, problem_id: int, samples: Sequence[Sample]) ->
             )
 
 
-def _upsert_figures(db: Database, problem_id: int, figures: Sequence[Dict[str, Any]]) -> None:
+def _upsert_figures(
+    db: Database, problem_id: int, figures: Sequence[Dict[str, Any]], statement: Sequence[str] = ()
+) -> None:
     """写入题目插图；按 `label` 覆盖，重复导入不会堆积重复行。
 
     只删本表旧行，不动 `problems.statement_md` —— 题面永远保持 PDF 原文逐字切片。
+
+    `after_line` 是"第 N 行之后"，行号会随抽取规则变化而漂移；同时把该行原文
+    存进 `after_text`，渲染/导出时优先按内容定位，行号只作退路。
     """
     if not figures:
         return
     now = _now()
+
+    def _anchor(after_line: int) -> str:
+        index = int(after_line) - 1
+        if 0 <= index < len(statement):
+            return str(statement[index])[:120]
+        return ""
+
     with db.transaction() as conn:
         conn.execute("DELETE FROM problem_figures WHERE problem_id = ?", (problem_id,))
         for ordinal, figure in enumerate(figures, start=1):
+            after_line = int(figure.get("after_line") or 0)
             conn.execute(
                 "INSERT INTO problem_figures(problem_id, label, page, bbox_json, path, kind,"
-                " width, height, after_line, ordinal, created_at)"
-                " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " width, height, after_line, after_text, ordinal, created_at)"
+                " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     problem_id,
                     str(figure.get("id") or figure.get("label") or f"fig_{ordinal}"),
@@ -654,7 +667,8 @@ def _upsert_figures(db: Database, problem_id: int, figures: Sequence[Dict[str, A
                     str(figure.get("kind") or ""),
                     float(figure.get("width") or 0),
                     float(figure.get("height") or 0),
-                    int(figure.get("after_line") or 0),
+                    after_line,
+                    _anchor(after_line),
                     ordinal,
                     now,
                 ),
@@ -699,7 +713,7 @@ def ingest_sections(
         if statement_updated:
             report.warnings.append(f"{section.title}: 题面已更新（样例层已同步刷新，spec 等已有产物保留）")
         _upsert_samples(database, problem_id, samples)
-        _upsert_figures(database, problem_id, section.figures)
+        _upsert_figures(database, problem_id, section.figures, section.lines)
         hits = detect_injection("\n".join(section.lines))
         tokens = extract_injected_identifiers("\n".join(section.lines))
         if hits:

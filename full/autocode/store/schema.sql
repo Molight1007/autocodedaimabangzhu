@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS problem_figures (
   width REAL,
   height REAL,
   after_line INTEGER DEFAULT 0,                           -- 插入位置：题面内第 N 行之后（0=题首）
+  after_text TEXT NOT NULL DEFAULT '',                    -- 该行的原文片段：行号会随抽取规则漂移，靠它重新定位
   ordinal INTEGER NOT NULL DEFAULT 1,                     -- 同题内展示顺序
   created_at TEXT,
   UNIQUE(problem_id, label),

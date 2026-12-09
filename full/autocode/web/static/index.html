@@ -1212,8 +1212,22 @@ function inlineMd(s){
 }
 function renderStatement(raw, figures){
   const lines=String(raw||'').replace(/\r\n?/g,'\n').split('\n');
+  /* 插图位置：优先按 after_text 在题面里找行（抽取规则会改行数，行号会漂），
+     找不到再退回库里存的行号。入参 raw 已被 esc，比较前要把实体还原。 */
+  const plain=s=>String(s||'').replace(/&lt;/g,'<').replace(/&gt;/g,'>')
+    .replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/\s+/g,'');
+  const locate=f=>{
+    const anchor=plain(f.after_text), base=Number(f.after_line)||0;
+    if(!anchor) return base;
+    const hits=[];
+    for(let i=0;i<lines.length;i++){ if(plain(lines[i]).startsWith(anchor)) hits.push(i+1); }
+    if(!hits.length) return base;
+    /* 同一段文字可能出现多次：取离原行号最近的那一处 */
+    return hits.reduce((best,x)=>Math.abs(x-base)<Math.abs(best-base)?x:best, hits[0]);
+  };
   const figs=(Array.isArray(figures)?figures:[]).filter(f=>f&&f.url)
-    .slice().sort((a,b)=>(Number(a.after_line)||0)-(Number(b.after_line)||0));
+    .map(f=>({...f, after_line:locate(f)}))
+    .sort((a,b)=>(Number(a.after_line)||0)-(Number(b.after_line)||0));
   let figAt=0;
   const out=[]; let buf='', list='', fence=false, code=[], dataBuf=[];
   const flushFigs=(upto)=>{

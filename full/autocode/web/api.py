@@ -44,6 +44,31 @@ USER_LAYER = "user"
 # 正在运行的生成子进程（pid → Popen）；DB 里的 generation_jobs 是持久化记录
 RUNNING: Dict[int, subprocess.Popen] = {}
 
+
+def _figure_url(path_value: Any) -> str:
+    """题目插图的地址。
+
+    网页版页面在 http:// 下，`/assets/...` 交给 server 的 `_serve_asset` 即可；
+    桌面版页面是 file://，同源路径会被解析成盘符根目录（`file:///D:/assets/...`），
+    必然 404，所以这里直接把图片读成 data URI 内嵌，绕开本地文件的跨源限制。
+    """
+    rel = str(path_value or "")
+    if os.environ.get("AUTOCODE_DESKTOP") != "1" or not rel.startswith("/assets/"):
+        return rel
+    import base64
+    from urllib.parse import unquote
+
+    from ..app.ingest_pdf import ASSETS_ROOT
+
+    target = (Path(ASSETS_ROOT) / unquote(rel[len("/assets/"):])).resolve()
+    try:
+        raw = target.read_bytes()
+    except OSError:
+        return rel
+    suffix = target.suffix.lower().lstrip(".") or "png"
+    mime = "image/jpeg" if suffix in ("jpg", "jpeg") else f"image/{suffix}"
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
 __all__ = [
     "overview",
     "problem_list",
@@ -241,7 +266,7 @@ def problem_detail(pid: int) -> Dict[str, Any]:
     # 题目插图：老库可能还没有该表（首次启动时 init_schema 会建），查不到就当空
     try:
         figures = _rows(
-            "SELECT label, page, bbox_json, path, kind, width, height, after_line"
+            "SELECT label, page, bbox_json, path, kind, width, height, after_line, after_text"
             " FROM problem_figures WHERE problem_id=? ORDER BY ordinal, id",
             (pid,),
         )
@@ -284,11 +309,12 @@ def problem_detail(pid: int) -> Dict[str, Any]:
                 "label": f["label"],
                 "page": int(f["page"] or 0),
                 "bbox": _jsonable(f["bbox_json"]) or [],
-                "url": f["path"],
+                "url": _figure_url(f["path"]),
                 "kind": f["kind"],
                 "width": float(f["width"] or 0),
                 "height": float(f["height"] or 0),
                 "after_line": int(f["after_line"] or 0),
+                "after_text": str((f["after_text"] if "after_text" in f.keys() else "") or ""),
             }
             for f in figures
         ],

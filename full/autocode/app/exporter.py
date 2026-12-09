@@ -17,6 +17,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sqlite3
 import zipfile
 from datetime import datetime, timezone
@@ -174,7 +175,7 @@ def _figure_rows(database: Database, problem_id: int) -> List[Any]:
     """题目插图（老库可能没有该表，查不到就当没有图）。"""
     try:
         return database.query_all(
-            "SELECT label, page, path, after_line FROM problem_figures"
+            "SELECT label, page, path, after_line, after_text FROM problem_figures"
             " WHERE problem_id=? ORDER BY ordinal, id",
             (problem_id,),
         )
@@ -191,6 +192,22 @@ def _figure_file(path_value: Any) -> Optional[Path]:
     return target if target.is_file() else None
 
 
+def _anchor_position(lines: List[str], figure: Any) -> int:
+    """先按 `after_text` 找行，找不到再用 `after_line`：行号会随抽取规则漂移。
+
+    同一段文字可能出现多次（例如样例说明），取**离原行号最近**的那一处，
+    避免重复行把插图拉错位置。
+    """
+    anchor = re.sub(r"\s+", "", str(figure["after_text"] or ""))
+    fallback = max(0, min(len(lines), int(figure["after_line"] or 0)))
+    if not anchor:
+        return fallback
+    hits = [i + 1 for i, line in enumerate(lines) if re.sub(r"\s+", "", line).startswith(anchor)]
+    if not hits:
+        return fallback
+    return min(hits, key=lambda pos: abs(pos - fallback))
+
+
 def _inject_figure_links(statement: str, figures: List[Any]) -> str:
     """导出视图里把图插到 `after_line` 之后。
 
@@ -200,12 +217,12 @@ def _inject_figure_links(statement: str, figures: List[Any]) -> str:
     if not figures:
         return statement
     lines = statement.split("\n")
-    ordered = sorted(figures, key=lambda f: int(f["after_line"] or 0), reverse=True)
+    ordered = sorted(figures, key=lambda f: _anchor_position(lines, f), reverse=True)
     for figure in ordered:
         source = _figure_file(figure["path"])
         if source is None:
             continue
-        position = max(0, min(len(lines), int(figure["after_line"] or 0)))
+        position = _anchor_position(lines, figure)
         lines.insert(position, f"\n![{figure['label']}](figures/{source.name})\n")
     return "\n".join(lines)
 
