@@ -66,6 +66,13 @@ __all__ = [
     "export_problem",
     "list_exports",
     "delete_problem",
+    "tutor_problems",
+    "tutor_guide",
+    "tutor_generate_guide",
+    "tutor_guide_save",
+    "tutor_start",
+    "tutor_answer",
+    "tutor_session",
     "MODELS",
     "LAYER_ORDER",
 ]
@@ -716,3 +723,17 @@ def list_exports(pid: int) -> List[Dict[str, Any]]:
     from ..app.exporter import list_exports as _list
 
     return _list(pid, db=get_db())
+
+
+# ── 建模对话（教学层，与出题流水线独立）───────────────────────────────────────
+# 实现在 `api_tutor.py`：拆文件是为了守住「文件 ≤800 行」门禁；
+# 转发回本模块，是为了让 server.py / desktop/app.py 仍只依赖 api（契约 §1）。
+from .api_tutor import (  # noqa: E402,F401
+    tutor_answer,
+    tutor_generate_guide,
+    tutor_guide,
+    tutor_guide_save,
+    tutor_problems,
+    tutor_session,
+    tutor_start,
+)

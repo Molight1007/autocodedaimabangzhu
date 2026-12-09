@@ -33,7 +33,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 ALLOWED_HOSTS = ("127.0.0.1", "localhost", "::1")
 MAX_BODY_BYTES = 2 * 1024 * 1024
 REQUIRED_POST_CONTENT_TYPE = "application/json"
-HEAVY_ROUTES = ("/api/run", "/api/diagnose")
+HEAVY_ROUTES = ("/api/run", "/api/diagnose", "/api/tutor/guide", "/api/tutor/answer")
 HEAVY_CONCURRENCY = 2
 
 _HEAVY_SLOTS = threading.Semaphore(HEAVY_CONCURRENCY)
@@ -196,6 +196,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._serve_export(int(path.rsplit("/", 1)[-1]))
             if path.startswith("/assets/"):
                 return self._serve_asset(path)
+            if path == "/api/tutor/problems":
+                return self._json(api.tutor_problems())
+            if path.startswith("/api/tutor/guide/"):
+                return self._json(api.tutor_guide(int(path.rsplit("/", 1)[-1])))
+            if path.startswith("/api/tutor/session/"):
+                return self._json(api.tutor_session(int(path.rsplit("/", 1)[-1])))
             if path.startswith("/api/problems/"):
                 return self._get_problem_sub(path)
             return self._json({"error": "not found"}, 404)
@@ -294,6 +300,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(api.test_connection())
         if path == "/api/export":
             return self._result(api.export_problem(int(body.get("id") or 0)))
+        if path == "/api/tutor/guide":
+            return self._result(api.tutor_generate_guide(body))
+        if path == "/api/tutor/guide/save":
+            return self._result(api.tutor_guide_save(body))
+        if path == "/api/tutor/start":
+            return self._result(api.tutor_start(body))
+        if path == "/api/tutor/answer":
+            return self._result(api.tutor_answer(body))
         if path.startswith("/api/problems/") and path.endswith("/cases"):
             pid = int([item for item in path.split("/") if item][2])
             return self._result(api.merge_cases({**body, "problem_id": pid}))

@@ -69,9 +69,31 @@ def dispatch(path: str, payload: Dict[str, Any], method: str = "GET") -> Any:
         return api.diagnose_student_code(payload)
     if path == "/api/adversarial":
         return api.generate_adversarial(payload)
+    # 建模对话（教学层）；路径与 web/server.py 一一对应
+    # 顺序要紧：`/api/tutor/guide/save` 会被 `startswith("/api/tutor/guide/")` 吃掉，
+    # 然后拿 "save" 去 int() → 保存永远失败（桌面版实测踩过）。精确路径必须排在前缀之前。
+    if path == "/api/tutor/problems":
+        return api.tutor_problems()
+    if path == "/api/tutor/guide":
+        return api.tutor_generate_guide(payload)
+    if path == "/api/tutor/guide/save":
+        return api.tutor_guide_save(payload)
+    if path == "/api/tutor/start":
+        return api.tutor_start(payload)
+    if path == "/api/tutor/answer":
+        return api.tutor_answer(payload)
+    if path.startswith("/api/tutor/guide/"):
+        return api.tutor_guide(_tail_int(path))
+    if path.startswith("/api/tutor/session/"):
+        return api.tutor_session(_tail_int(path))
     if path.startswith("/api/problems/"):
         return _dispatch_problem(path, payload, verb)
     return {"error": f"未知接口：{path}"}
+
+
+def _tail_int(path: str) -> int:
+    """取路径末段整数；非数字时抛 ValueError，由 HTTP/桥接层转成 400 而不是 500 堆栈。"""
+    return int(path.rstrip("/").rsplit("/", 1)[-1])
 
 
 def _dispatch_problem(path: str, payload: Dict[str, Any], verb: str) -> Any:

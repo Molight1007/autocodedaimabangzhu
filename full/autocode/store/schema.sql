@@ -243,3 +243,53 @@ CREATE INDEX IF NOT EXISTS idx_solutions_problem_lang ON reference_solutions(pro
 
 -- B2：一个题号下的导出必须唯一（并发导出撞号由数据库兜底）
 CREATE UNIQUE INDEX IF NOT EXISTS ux_export_version ON export_history(problem_id, version);
+
+-- ── 建模对话（教学层，与出题流水线完全独立）─────────────────────────────────
+-- 引导树是"教学资产"：可重生成、可人工改、有版本，因此单独成表而不是塞进 problems。
+CREATE TABLE IF NOT EXISTS problem_guides (
+  id INTEGER PRIMARY KEY,
+  problem_id INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  tree_json TEXT NOT NULL,                        -- 规范 v1，见 app/guide_service.py
+  status TEXT NOT NULL DEFAULT 'draft',           -- draft（待审）| ready（学生可用）| retired
+  source TEXT NOT NULL DEFAULT 'llm',             -- llm | manual
+  model TEXT NOT NULL DEFAULT '',
+  note TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(problem_id, version),
+  FOREIGN KEY(problem_id) REFERENCES problems(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_guides_problem ON problem_guides(problem_id, version DESC);
+-- 一题最多一棵 ready 树：否则学生进来不知道走哪棵
+CREATE UNIQUE INDEX IF NOT EXISTS ux_guides_ready ON problem_guides(problem_id) WHERE status='ready';
+
+CREATE TABLE IF NOT EXISTS tutor_sessions (
+  id INTEGER PRIMARY KEY,
+  problem_id INTEGER NOT NULL,
+  guide_id INTEGER NOT NULL,
+  student TEXT NOT NULL DEFAULT 'local',          -- 单机无登录；留字段便于将来多学生
+  state_json TEXT NOT NULL,                       -- 走到哪层/哪节点/已填几格
+  status TEXT NOT NULL DEFAULT 'active',          -- active | done | abandoned
+  llm_calls INTEGER NOT NULL DEFAULT 0,           -- 本次会话判定调用次数（计费口径）
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY(problem_id) REFERENCES problems(id) ON DELETE CASCADE,
+  FOREIGN KEY(guide_id) REFERENCES problem_guides(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS ix_tutor_session_problem ON tutor_sessions(problem_id, status, id DESC);
+
+-- 逐句留痕：用于复盘、回看历史、统计"哪个节点全班都卡住"
+CREATE TABLE IF NOT EXISTS tutor_turns (
+  id INTEGER PRIMARY KEY,
+  session_id INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  role TEXT NOT NULL,                             -- teacher | student | system
+  content TEXT NOT NULL,
+  layer INTEGER NOT NULL DEFAULT 0,
+  node_id TEXT NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL DEFAULT '',               -- pass | fail | unfilled（代填记未过）
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(session_id) REFERENCES tutor_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS ix_tutor_turn_session ON tutor_turns(session_id, seq);
