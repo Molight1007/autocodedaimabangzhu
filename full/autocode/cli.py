@@ -142,7 +142,9 @@ def cmd_generate(args) -> int:
     if refusal:
         print(refusal)
         return 1
-    busy = jobs.running_job_error(db, int(args.problem_id))
+    busy = jobs.running_job_error(
+        db, int(args.problem_id), int(getattr(args, "job_id", 0) or 0)
+    )
     if busy:
         print(busy)
         return 1
@@ -635,6 +637,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_generate = sub.add_parser("generate", help="导入后一键生成：预生成 + 补语言 + 解析")
     p_generate.add_argument("--problem-id", type=int, required=True)
     p_generate.add_argument("--budget", type=int, default=30)
+    p_generate.add_argument(
+        "--job-id", type=int, default=0,
+        help="调度器派给本进程的任务 id（内部用；不传则按手工调用处理）",
+    )
     p_generate.add_argument("--token-cap", type=int, default=0, help="单题 token 上限（默认 150000）")
     p_generate.add_argument("--force", action="store_true", help="上次失败仍要重跑时显式加")
     p_generate.add_argument("--quiet", action="store_true")

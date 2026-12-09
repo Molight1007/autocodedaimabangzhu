@@ -683,75 +683,10 @@ def run_student_code(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def diagnose_student_code(payload: Dict[str, Any]) -> Dict[str, Any]:
-    import hashlib
-    from dataclasses import replace
+    """薄封装：实现在 `app/diagnose_service.py`（拆文件为守住 800 行门禁）。"""
+    from ..app.diagnose_service import diagnose_student_code as _diagnose
 
-    from ..app.prep_rules import spec_block, statement_excerpt
-    from ..llm.client import LlmClient
-    from ..prompts import loader as prompts
-
-    pid = int(payload.get("problem_id") or 0)
-    problem = _one("SELECT * FROM problems WHERE id=?", (pid,))
-    if not problem:
-        return {"error": "题目不存在"}
-    spec = _jsonable(problem["spec_json"]) or {}
-    case = payload.get("case") or {}
-    lang = str(payload.get("lang") or "")
-    code = str(payload.get("code") or "")[:20000]
-    body = "\n".join(
-        [
-            statement_excerpt(dict(problem)),
-            "",
-            "## 约束",
-            spec_block(spec),
-            "",
-            f"## 学生代码（{lang}）",
-            f"```{lang}",
-            code,
-            "```",
-            "",
-            "## 失败用例",
-            "输入：",
-            str(case.get("input") or "")[:3000],
-            "",
-            "标准答案：",
-            str(case.get("expected") or "")[:2000],
-            "",
-            "实际输出：",
-            str(case.get("actual") or "")[:2000],
-            "",
-            f"判定：{case.get('verdict') or 'wa'}",
-        ]
-    )
-    try:
-        client = LlmClient(verbose=False)
-        model = str(payload.get("model") or "").strip()
-        if model and model != client.config.model:
-            client = LlmClient(config=replace(client.config, model=model), verbose=False)
-        # 记账：诊断与生成同口径（失败/重试也落库），否则成本审计缺一段。
-        # 历史 bug：这里从未装配 recorder，stage/problem_id/prompt_hash 全成了死参数。
-        client.recorder = PrepStore(get_db()).record_llm_call
-        system_text = prompts.load(prompts.STUDENT_DIAGNOSE)
-        # prompt 版本可追溯：与 PrepService._chat 同一口径（sha256 前 16 位）
-        prompt_hash = hashlib.sha256(system_text.encode("utf-8")).hexdigest()[:16]
-        result = client.chat(
-            [
-                {"role": "system", "content": system_text},
-                {"role": "user", "content": body},
-            ],
-            json_mode=True,
-            max_tokens=4096,
-            temperature=0.2,
-            tag="student_diagnose",
-            stage="diagnose",
-            problem_id=pid,
-            prompt_hash=prompt_hash,
-        )
-        data = result.json_obj or {}
-        data["model"] = client.config.model
-        return data
-    except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)[:300]}
+    return _diagnose(payload)
 
 
 # ── 合并“我的数据”（契约 §4.2）──────────────────────────────────────────────

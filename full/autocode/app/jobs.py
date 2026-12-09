@@ -270,7 +270,8 @@ def _spawn(
         proc = _popen(
             [
                 sys.executable, "-m", "autocode.cli", "generate",
-                "--problem-id", str(problem_id), "--budget", str(budget), "--quiet",
+                "--problem-id", str(problem_id), "--budget", str(budget),
+                "--job-id", str(job_id), "--quiet",
             ],
             cwd=str(root), stdout=log, stderr=log,
         )
@@ -319,16 +320,21 @@ def job_status(db: Any, problem_id: int) -> Dict[str, Any]:
     }
 
 
-def running_job_error(db: Any, problem_id: int) -> Optional[str]:
+def running_job_error(db: Any, problem_id: int, job_id: int = 0) -> Optional[str]:
     """CLI 入口的并发护栏：该题若已有排队/运行中的任务，返回报错文案，否则 None。
 
     UI 路径由 `start_generate` 自带对账；CLI（generate/prepare）原先没有任何护栏，
     两端同时跑同一题会双份烧 token、互相覆盖中间产物。
+
+    `job_id` 是调度器派给本进程的那条任务，必须跳过——否则调度器把任务置成 running
+    再拉起子进程，子进程一进门就查到"自己"，把自己判成站着的另一个任务而退出。
     """
     for existing in db.query_all(
         "SELECT * FROM generation_jobs WHERE problem_id=? AND status IN ('queued','running')",
         (problem_id,),
     ):
+        if job_id and int(existing["id"]) == int(job_id):
+            continue
         row = (
             reconcile_running_job(db, problem_id, existing)
             if str(existing["status"]) == "running"
