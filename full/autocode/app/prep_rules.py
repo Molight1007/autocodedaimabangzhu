@@ -47,8 +47,15 @@ def references_ready(refs: Dict[str, Any]) -> Tuple[bool, List[str]]:
 
 
 def statement_excerpt(problem: Dict[str, Any], limit: int = 12_000) -> str:
-    """题面截断（只截长度，不改内容；注入防护靠提示词边界，不靠裁剪）。"""
-    return str(problem.get("statement_md") or "")[:limit]
+    """题面截断（只截长度，不改内容；注入防护靠提示词边界，不靠裁剪）。
+
+    `statement_extra` 是补全阶段产出的"图里规则 → 文字"，**追加在原文之后**：
+    原文一个字不动，下游模型看到的是"原文 + 补全说明"，便于它与题面对账。
+    """
+    body = str(problem.get("statement_md") or "")
+    extra = str(problem.get("statement_extra") or "").strip()
+    text = f"{body}\n\n{extra}" if extra else body
+    return text[:limit]
 
 
 def available_langs() -> List[str]:
@@ -211,6 +218,11 @@ def spec_block(spec: Dict[str, Any], *, drop_samples: bool = True) -> str:
 # ── 失败原因的人话翻译（CLI / UI 共用）──────────────────────────────────────
 #: failed_stage → (学生能懂的说明, 下一步建议)。技术原文保留在 error 里，这里只给方向。
 FAILURE_ADVICE = {
+    "repair": (
+        "题面/样例补全没通过：图里的规则读不出来，或补出的规则与样例对不上。",
+        "在题目页「题面补全」里看它写了几条规则、哪条依据不足；修正题面后 "
+        "`python -m autocode.cli repair --problem-id <id> --force` 重试，或人工核对题面。",
+    ),
     "spec": (
         "题目的输入/输出格式没能结构化成功（样例回放始终对不上）。",
         "检查题面里【输入格式】是否描述完整、样例是否和描述一致；若输入是"
@@ -244,6 +256,31 @@ FAILURE_ADVICE = {
 }
 
 
+def _generator_advice(text: str) -> Optional[Tuple[str, str]]:
+    """生成器失败按**技术原因**分档给建议，别一律说成"格式过难"。
+
+    历史问题：所有 generator 失败都落到同一句"多为格式过难或约束互相矛盾"，
+    把"模型只交了代码片段"这种明显问题也说成数据问题（实测题「数据抢修」）。
+    """
+    lowered = text.lower()
+    if "代码不完整" in text or "NameError" in text or "语法不完整" in text:
+        return (
+            "生成器返回的代码不完整（缺变量或函数定义），已在生成阶段拦下重发。",
+            "直接重试即可；连续出现说明模型没有按“每次输出完整文件”的要求作答。",
+        )
+    if "VIOLATION" in text:
+        return (
+            "生成器产出的数据越界（stderr 的 VIOLATION 行会指出变量与上下界）。",
+            "多为题面数据范围互相冲突；先核对 constraints，必要时 spec-set 修正后重试。",
+        )
+    if "超时" in text or "timeout" in lowered:
+        return (
+            "生成器单次执行超时（上限 20 秒）。",
+            "多为循环里反复 print 或规模取到上界后实现太慢；重试一般能换出更简的写法。",
+        )
+    return None
+
+
 def failure_advice(stage: str, error: str = "") -> str:
     """把 failed_stage + 技术错误翻成学生能执行的下一步；返回空串表示无话可说。"""
     text = str(error or "")
@@ -252,6 +289,10 @@ def failure_advice(stage: str, error: str = "") -> str:
             "这是一道构造/多解题（任意可行解都算对），判题器暂时无法自动判定。"
             "这类题需要人工出数据，本工具暂不生成。"
         )
+    if str(stage or "").strip() == "generator":
+        custom = _generator_advice(text)
+        if custom:
+            return f"{custom[0]}{custom[1]}"
     pair = FAILURE_ADVICE.get(str(stage or "").strip())
     if not pair:
         return ""

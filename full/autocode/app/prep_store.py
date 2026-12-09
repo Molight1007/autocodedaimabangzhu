@@ -26,6 +26,7 @@ PROBLEM_UPDATABLE = {
     "data_plan_json",
     "algorithm_tags",
     "artifact_version",
+    "repair_json",
     "updated_at",
 }
 

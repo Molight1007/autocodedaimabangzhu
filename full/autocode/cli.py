@@ -249,7 +249,7 @@ def cmd_ingest_pdf(args: argparse.Namespace) -> int:
     client.recorder = PrepStore(db).record_llm_call
     result = ingest_pdf_file(Path(args.file), db=db, client=client)
     payload = result.to_dict()
-    print(f"PDF: {payload['path']}")
+    print(f"PDF: {payload['path']} | 原版页面 {payload['layouts_total']} 张")
     for item in payload["imported"]:
         flag = "新建" if item["created"] else "已存在"
         print(f"  #{item['id']} {item['title']}（{item['source_id']}）样例 {item['samples']} 组  {flag}")
@@ -625,10 +625,28 @@ def cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_layout_backfill(args: argparse.Namespace) -> int:
+    """给已有题目补 PDF 原版页面；只解析本地 PDF，不调用模型。"""
+    from .app.ingest_pdf import ASSETS_ROOT
+    from .app.layout_service import backfill_layouts
+
+    db = _db_from_args(args)
+    assets_root = Path(args.assets_root) if args.assets_root else ASSETS_ROOT
+    result = backfill_layouts(
+        db,
+        args.pdf,
+        source_prefix=args.source_prefix,
+        assets_root=assets_root,
+    )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["layouts"] else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     # 预算/时限的单一真源在 prep_batch：CLI 与批量入口若各写一份，流程一变就会漂移
     # （曾出现「新版单题要 25+ 次调用，CLI 默认还停在 20」导致的批量熔断）。
     from .app.prep_batch import DEFAULT_BUDGET_PER, DEFAULT_BUDGET_TOTAL, DEFAULT_TIMEOUT_SEC
+    from .cli_repair import cmd_figures_text, cmd_repair
 
     parser = argparse.ArgumentParser(prog="python -m autocode.cli", description="autoCode CLI")
     parser.add_argument("--db", default="", help="SQLite 路径（默认 data/autocode.db）")
@@ -703,6 +721,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest_pdf = sub.add_parser("ingest-pdf", help="整卷 PDF：LLM 标边界 → 原文切片入库")
     p_ingest_pdf.add_argument("file")
     p_ingest_pdf.set_defaults(func=cmd_ingest_pdf)
+
+    p_layout = sub.add_parser("layout-backfill", help="给已有题目补 PDF 原版页面（不调用 LLM）")
+    p_layout.add_argument("pdf")
+    p_layout.add_argument("--source-prefix", required=True, help="题目 source_id 前缀，如 CSP40")
+    p_layout.add_argument("--assets-root", default="", help="页面文件输出目录（默认 data/assets）")
+    p_layout.set_defaults(func=cmd_layout_backfill)
+
+    p_fig_text = sub.add_parser("figures-text", help="给已有题目补「图里抽出的文字」（不调用 LLM）")
+    p_fig_text.add_argument("pdf")
+    p_fig_text.add_argument("--source-prefix", default="", help="题目 source_id 前缀，如 CSP40")
+    p_fig_text.set_defaults(func=cmd_figures_text)
+
+    p_repair = sub.add_parser("repair", help="补全题面/样例（图里的规则 → 文字）")
+    p_repair.add_argument("--problem-id", type=int, default=0, help="单题 id（与 --all 互斥）")
+    p_repair.add_argument("--all", action="store_true", help="批量：draft/failed/preparing 全部补一遍")
+    p_repair.add_argument("--force", action="store_true", help="忽略缓存，强制重跑")
+    p_repair.add_argument("--budget", type=int, default=10, help="单题 LLM 调用上限（默认 10）")
+    p_repair.set_defaults(func=cmd_repair)
 
     p_list = sub.add_parser("list", help="题库概览")
     p_list.set_defaults(func=cmd_list)

@@ -33,7 +33,7 @@ from ..engine.runner import VERDICT_AC, run_case
 from ..engine.verify import cross_check as cross_check_engine
 from ..prompts import loader as prompts
 from ..store.db import Database, get_db
-from . import artifact_gate, judge
+from . import artifact_gate, cross_service, judge, repair_service
 from .hint_service import run_hints_stage
 from .prep_models import (
     ARTIFACT_VERSION,
@@ -49,6 +49,7 @@ from .prep_models import (
     STAGE_GENERATOR,
     STAGE_HINTS,
     STAGE_REFERENCES,
+    STAGE_REPAIR,
     STAGE_SPEC,
     STATUS_PREPARED,
     STATUS_PREPARING,
@@ -63,7 +64,6 @@ from .prep_rules import (
     agree,
     available_langs,
     normalize_spec,
-    peer_consistent,
     replay_samples,
     references_ready,
     spec_block,
@@ -173,6 +173,15 @@ class PrepService(LlmStageMixin):
         snapshot = self.store.snapshot_problem(int(problem_id))
         self.store.update_problem(int(problem_id), status=STATUS_PREPARING, failed_stage=None)
         try:
+            # ① 补全：把图里的规则翻译成文字、把被 PDF 拆坏的样例还原。
+            # 不做这一步，正文丢了规则的题会一路错到参考解（实测题「数字变换」）。
+            repair = self._run_stage(
+                report, STAGE_REPAIR, repair_service.run_repair_stage, self, problem, samples
+            )
+            problem["statement_extra"] = str(repair.get("statement_extra") or "")
+            report.repair = {key: repair.get(key) for key in ("status", "confidence", "need_human")}
+            samples = self.store.load_samples(int(problem_id))
+
             spec = self._run_stage(report, STAGE_SPEC, self._stage_spec_reuse, problem, samples)
             report.spec = {key: value for key, value in spec.items() if key != "samples"}
             problem["spec_json"] = spec_block(spec, drop_samples=False)
@@ -400,6 +409,19 @@ class PrepService(LlmStageMixin):
             )
             code = judge.extract_code(result.content, "python")
             last_code = code
+            # 先验"是不是完整文件"，再验"跑不跑得通"。片段直接退回重发，不送执行器：
+            # 否则只会拿到 `NameError`，把方向误导成"数据格式有问题"（实测题「数据抢修」）。
+            broken = judge.generator_integrity_issue(code)
+            if broken:
+                last_error = f"生成器代码不完整：{broken}"
+                self._note(f"generator#{attempt} 返回的不是完整文件：{broken}")
+                feedback = (
+                    "\n\n上一次返回的**不是一份完整文件**：" + broken
+                    + "\n请重新输出**从 import 开始、到最后一行 main() 调用**的完整程序，"
+                    "不要只给改动的片段，也不要用\"改动如下\"的方式省略没改的部分。"
+                    "\n运行环境不会预先提供 rng / n / seed / profile，这些必须自己在代码里创建。"
+                )
+                continue
             ok, detail = self._probe_generator(spec, code)
             if ok:
                 self.store.save_generator(int(problem["id"]), code, verified=1)
@@ -408,7 +430,9 @@ class PrepService(LlmStageMixin):
             feedback = (
                 "\n\n上一次生成的 generator.py 未通过验证，错误如下：\n"
                 + detail[:1800]
-                + "\n上一次的代码：\n```python\n" + last_code[:6000] + "\n```\n请在这份代码上定位修改，不要从零重写。"
+                + "\n下面是上一版的完整代码：\n```python\n" + last_code[:6000]
+                + "\n```\n请输出修改后的**完整文件**（从 import 到最后的 main() 调用），"
+                "不要只给改动的片段。"
             )
         if last_code.strip():
             self.store.save_generator(int(problem["id"]), last_code, verified=0)
@@ -442,10 +466,10 @@ class PrepService(LlmStageMixin):
         tiny_cases, rejected = self._generate_cases(
             spec, generator_code, profile="tiny", count=self.cross_cases, seed_base=1000
         )
-        cross_detail = self._cross_check(spec, refs, tiny_cases)
+        cross_detail = cross_service.cross_check(self, spec, refs, tiny_cases)
         if rejected:
             cross_detail += f"，生成被拒 {rejected} 条"
-        self._verify_from_cross(refs, tiny_cases)
+        cross_service.verify_from_cross(self, refs, tiny_cases)
         mark_primary(refs)
         self.store.save_references(int(problem["id"]), refs)
         return refs, cross_detail
@@ -507,87 +531,6 @@ class PrepService(LlmStageMixin):
             feedback = ("\n\n上一次提交的代码未通过样例。错误与输入/期望/实际如下：\n" + last_error[:2200]
                         + "\n上一次的代码：\n```" + lang + "\n" + last_code[:6000] + "\n```\n请在这份代码上定位修改。")
         raise StageFailure(STAGE_REFERENCES, f"{role}({lang}) 连续 {attempts} 次未通过样例", detail=last_error[:2000])
-
-    def _cross_check(
-        self,
-        spec: Dict[str, Any],
-        refs: Dict[str, RefArtifact],
-        tiny_cases: List[Dict[str, Any]],
-    ) -> str:
-        """小规模对拍：ref_py 为基准，ref_cpp / brute 对齐；分歧不投票，直接降级。"""
-        self._cross_outputs = {}
-        self._cross_result = None
-        if not tiny_cases:
-            return "无小规模用例，未对拍"
-        outputs: Dict[str, Dict[str, str]] = {}
-        elapsed: Dict[str, float] = {}
-        for key, artifact in refs.items():
-            batch = judge.run_solution(
-                artifact.lang,
-                artifact.code,
-                tiny_cases,
-                checker_type=spec.get("checker_type", "exact"),
-                float_eps=float(spec.get("float_eps") or 1e-6),
-                time_limit_ms=ORACLE_TIMEOUT_MS,
-                compare_expected=False,
-            )
-            if batch.compile_error:
-                self._note(f"{key} 对拍编译失败：{batch.compile_error[:200]}")
-                continue
-            outputs[key] = judge.batch_outputs(batch)
-            elapsed[key] = batch.max_elapsed_ms
-        baseline_key = "python/reference"
-        if baseline_key not in outputs:
-            return "ref_py 未产出，未对拍"
-        candidates = {key: value for key, value in outputs.items() if key != baseline_key}
-        result = cross_check_engine.cross_check(
-            baseline_name=baseline_key,
-            baseline=outputs[baseline_key],
-            candidates=candidates,
-            checker_type=spec.get("checker_type", "exact"),
-            float_eps=float(spec.get("float_eps") or 1e-6),
-        )
-        self._cross_result = result
-        self._cross_outputs = outputs
-        spend = {key: round(value, 1) for key, value in elapsed.items()}
-        return (
-            f"{len(tiny_cases)} 例 × {sorted(outputs)} | 一致={result.ok} "
-            f"分歧={len(result.disagreements)} 缺输出={result.missing_cases} "
-            f"max_elapsed_ms={spend}"
-        )
-
-    def _verify_from_cross(
-        self, refs: Dict[str, RefArtifact], tiny_cases: List[Dict[str, Any]]
-    ) -> None:
-        """把对拍结论回写每份产物的 verified（样例全过 && 对拍一致 才置 1）。"""
-        result = self._cross_result
-        outputs = self._cross_outputs
-        for key, artifact in refs.items():
-            artifact.cross_ok = False
-            record = dict(artifact.verify_record)
-            record.update(
-                {
-                    "samples_passed": artifact.samples_passed,
-                    "samples_total": artifact.samples_total,
-                    "small_cases": len(tiny_cases),
-                    "max_n_covered": "tiny",
-                    "disagreements": (result.disagreements[:3] if result else []),
-                }
-            )
-            if artifact.samples_total and artifact.samples_passed < artifact.samples_total:
-                artifact.verified = 0
-                artifact.verification_level = cross_check_engine.TRUST_REFERENCE_ONLY
-                artifact.degrade_reason = "样例未全过"
-            elif peer_consistent(key, result, outputs):
-                artifact.cross_ok = True
-                artifact.verified = 1
-                artifact.verification_level = cross_check_engine.TRUST_CROSS_VERIFIED
-                artifact.degrade_reason = ""
-            else:
-                artifact.verified = 0
-                artifact.verification_level = cross_check_engine.TRUST_REFERENCE_ONLY
-                artifact.degrade_reason = "小规模对拍不一致（见 verify_record.disagreements）"
-            artifact.verify_record = record
 
     # ── ④⑤ 分层数据 + 期望输出 ───────────────────────────────────────────────
     def _stage_datasets(

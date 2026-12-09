@@ -150,6 +150,8 @@ class ProblemSection:
     source_id: str
     #: 题目插图（已裁剪落盘）。md 导入路径为空；PDF 路径由 ingest_pdf 填充。
     figures: List[Dict[str, Any]] = field(default_factory=list)
+    #: PDF 原版页面切片。`None` 表示本次导入不处理；空列表表示明确清空旧切片。
+    layouts: Optional[List[Dict[str, Any]]] = None
 
     @property
     def statement_md(self) -> str:
@@ -169,6 +171,7 @@ class IngestedProblem:
     statement_chars: int
     injection_hits: List[str] = field(default_factory=list)
     figures: List[Dict[str, Any]] = field(default_factory=list)
+    layouts: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -181,6 +184,7 @@ class IngestedProblem:
             "statement_chars": self.statement_chars,
             "injection_hits": list(self.injection_hits),
             "figures": len(self.figures),
+            "layouts": self.layouts,
         }
 
 
@@ -656,8 +660,8 @@ def _upsert_figures(
             after_line = int(figure.get("after_line") or 0)
             conn.execute(
                 "INSERT INTO problem_figures(problem_id, label, page, bbox_json, path, kind,"
-                " width, height, after_line, after_text, ordinal, created_at)"
-                " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " width, height, after_line, after_text, ordinal, inner_text, created_at)"
+                " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     problem_id,
                     str(figure.get("id") or figure.get("label") or f"fig_{ordinal}"),
@@ -670,9 +674,42 @@ def _upsert_figures(
                     after_line,
                     _anchor(after_line),
                     ordinal,
+                    str(figure.get("inner_text") or ""),
                     now,
                 ),
             )
+
+
+def upsert_layouts(
+    db: Database, problem_id: int, layouts: Optional[Sequence[Dict[str, Any]]]
+) -> int:
+    """替换题目的原版页面切片；`None` 表示本次导入不处理这张表。
+
+    PDF 重导必须替换旧切片，否则切题边界变化后页面会错位；md 导入没有版面信息，
+    传 `None` 保留已有切片，避免一次文本导入把原版显示清掉。
+    """
+    if layouts is None:
+        return 0
+    now = _now()
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM problem_layouts WHERE problem_id = ?", (problem_id,))
+        for ordinal, layout in enumerate(layouts, start=1):
+            conn.execute(
+                "INSERT INTO problem_layouts(problem_id, ordinal, source_page, bbox_json, path,"
+                " format, width_pt, height_pt, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    problem_id,
+                    ordinal,
+                    int(layout.get("page") or 1),
+                    json.dumps(layout.get("bbox") or [], ensure_ascii=False),
+                    str(layout.get("path") or ""),
+                    str(layout.get("format") or "svg"),
+                    float(layout.get("width") or 0),
+                    float(layout.get("height") or 0),
+                    now,
+                ),
+            )
+    return len(layouts)
 
 
 def ingest_text(
@@ -714,6 +751,7 @@ def ingest_sections(
             report.warnings.append(f"{section.title}: 题面已更新（样例层已同步刷新，spec 等已有产物保留）")
         _upsert_samples(database, problem_id, samples)
         _upsert_figures(database, problem_id, section.figures, section.lines)
+        layout_total = upsert_layouts(database, problem_id, section.layouts)
         hits = detect_injection("\n".join(section.lines))
         tokens = extract_injected_identifiers("\n".join(section.lines))
         if hits:
@@ -744,9 +782,10 @@ def ingest_sections(
                 external_samples=external,
                 created=created,
                 statement_chars=len(section.statement_md),
-                injection_hits=hits,
-                figures=list(section.figures),
-            )
+            injection_hits=hits,
+            figures=list(section.figures),
+            layouts=layout_total,
+        )
         )
     return report
 

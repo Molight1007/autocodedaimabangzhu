@@ -21,13 +21,28 @@ from typing import Any, Dict, List, Sequence
 # 直接取 PDF 文本会有三类"人能看见、文字看不见"的东西：
 #   1. 字号小的上下标被摊平成普通字符（10⁹ → "109"、f(i-1) → "fi−1"）；
 #   2. 着重号（字下小圆点）被抽成句点（完美的 → ".完.美.的"）；
-#   3. 1pt 的隐形文字：纸面不可见，却是冲着模型写的提示注入（实测 CSP40 两页）。
+#   3. 隐形文字：纸面不可见，却是冲着模型写的提示注入（实测 CSP40）。同一段提示在
+#      续页上还会以 2.99pt 再写一遍，所以阈值取 4pt——正文最小实际字号是 5.98pt
+#      （CSP32 的次下标），4pt 以下没有任何合法内容。
 # 三者都用几何信息判定，不靠猜：
-HIDDEN_SIZE_MAX = 2.0       # ≤2pt 视为隐形文字，直接丢弃
+HIDDEN_SIZE_MAX = 4.0       # ≤4pt 视为隐形文字，直接丢弃
 _SMALL_RATIO = 0.90          # 小于行内主字号的这个比例才算上/下标候选
 _SUP_DY = -1.5               # 底边比基线高出这么多（pt）算上标
 _SUB_DY = -0.5               # 底边不低于基线这么多就算下标（PDF 里通常低 0.9pt）
 _EMPHASIS_DOT_RE = re.compile(r"\.(?=[\u4e00-\u9fff])")
+
+
+def hidden_spans(page: Any) -> List[Dict[str, Any]]:
+    """页面上 ≤2pt 的文字片段（含坐标），供导出原版页面前精确删除。"""
+    spans: List[Dict[str, Any]] = []
+    for block in page.get_text("dict")["blocks"]:
+        if block.get("type") != 0:
+            continue
+        for line in block["lines"]:
+            for span in line["spans"]:
+                if span["size"] <= HIDDEN_SIZE_MAX and str(span["text"]).strip():
+                    spans.append(span)
+    return spans
 
 
 def hidden_texts(page: Any) -> List[str]:
@@ -49,7 +64,11 @@ def _row_text(line: Dict[str, Any]) -> str:
     if not spans:
         return ""
     main = max(s["size"] for s in spans)
-    baseline = max((s["bbox"][3] for s in spans if s["size"] >= main * 0.95), default=0.0)
+    # 基线取“正文片段底边”的中位数，不能取最大值：着重号被抽成 12pt 的句点后，
+    # 它的底边比正文低 4pt，取最大值会把整行基线下压，真下标（低 1.8pt）就被误判成上标
+    # （实测 CSP40「非空不可重」那一行的 S_i 变成了 S^{i}）。
+    bottoms = sorted(s["bbox"][3] for s in spans if s["size"] >= main * 0.95)
+    baseline = bottoms[len(bottoms) // 2] if bottoms else 0.0
     parts: List[str] = []
     run: List[str] = []
     marker = ""
@@ -154,8 +173,19 @@ def _text_rows(page: Any) -> List[Dict[str, Any]]:
                 "spans": spans,
                 "text": text,
                 "y": (line["bbox"][1] + line["bbox"][3]) / 2,
+                "bbox": (
+                    min(s["bbox"][0] for s in spans),
+                    min(s["bbox"][1] for s in spans),
+                    max(s["bbox"][2] for s in spans),
+                    max(s["bbox"][3] for s in spans),
+                ),
             })
     return rows
+
+
+def visible_rows(page: Any) -> List[Dict[str, Any]]:
+    """公开给版面导出使用：每行的可读文字与 PDF 坐标。"""
+    return _text_rows(page)
 
 
 def _fraction_pairs(rows: Sequence[Dict[str, Any]], bars: List[tuple]) -> List[tuple]:

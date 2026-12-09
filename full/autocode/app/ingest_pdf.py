@@ -37,7 +37,9 @@ from .pdf_figures import (
     line_ranges,
     render_page_jpeg,
 )
+from .figure_text import figure_lines, page_boxes, render_lines
 from .pdf_layout import HIDDEN_SIZE_MAX, hidden_texts, page_text
+from .pdf_layout_assets import export_problem_layouts
 
 #: PDF 导入与 md 导入共用 `CSP` 这个 source：两者是同一套题库，
 #: 用不同 source 会让 `(source, source_id)` 去重失效，同一道题被重复录入。
@@ -97,6 +99,7 @@ class PdfIngestResult:
     warnings: List[str] = field(default_factory=list)
     skipped: List[Dict[str, Any]] = field(default_factory=list)
     figures_total: int = 0
+    layouts_total: int = 0
     page_images: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
@@ -119,6 +122,7 @@ class PdfIngestResult:
             ],
             "skipped": self.skipped,
             "figures_total": self.figures_total,
+            "layouts_total": self.layouts_total,
             "page_images": self.page_images,
             "warnings": warnings,
         }
@@ -502,6 +506,19 @@ def build_sections(
     return sections, skipped
 
 
+def _figure_inner_text(doc: Any, record: Dict[str, Any]) -> str:
+    """图块内文字，按坐标重排（同一 x 即同一列）。抽不出东西时返回空串。"""
+    try:
+        page_no = int(record.get("page") or 0)
+        if page_no < 1 or page_no > doc.page_count:
+            return ""
+        page = doc.load_page(page_no - 1)
+        boxes = page_boxes([{"page": page_no, "bbox_json": record.get("bbox") or []}], page_no)
+        return render_lines(figure_lines(page, boxes))
+    except Exception:  # noqa: BLE001 - 图内文字是增强项，失败不能拖垮导入
+        return ""
+
+
 def _attach_figures(
     doc: Any,
     sections: Sequence[ProblemSection],
@@ -542,6 +559,10 @@ def _attach_figures(
         records = export_figures(doc, chosen, out_dir, url_prefix=url_prefix)
     except Exception as exc:  # noqa: BLE001 - 裁图失败不该把整卷入库拖死
         return 0, [f"图片裁剪失败：{type(exc).__name__}: {exc}"]
+    # 图里的文字单独立一份：正文抽取按行拼接，会把图上的标签顺序打乱；
+    # 补全阶段要靠"同一 x = 同一列"才能把规则还原成文字（实测题「数字变换」）。
+    for record in records:
+        record["inner_text"] = _figure_inner_text(doc, record)
     indexed = {record["id"]: record for record in records}
 
     total = 0
@@ -567,6 +588,34 @@ def _attach_figures(
                 f"{section.title}：题面提到图但未匹配到图块，已入库但需人工补图"
                 "（模型标记 figure_missing）"
             )
+    return total, warnings
+
+
+def _attach_layouts(
+    doc: Any,
+    sections: Sequence[ProblemSection],
+    segments: Sequence[Segment],
+    *,
+    out_dir: Path,
+    url_prefix: str,
+) -> Tuple[int, List[str]]:
+    """为已入库题目导出 PDF 原版页面切片，并挂到 `section.layouts`。"""
+    records, warnings = export_problem_layouts(
+        doc,
+        boundaries=[{"slug": item.slug, "title": item.title} for item in segments],
+        targets=[
+            {"slug": item.slug, "title": item.title, "figures": item.figures}
+            for item in sections
+        ],
+        out_dir=out_dir,
+        url_prefix=url_prefix,
+    )
+    total = 0
+    for section in sections:
+        slices = records.get(section.slug, [])
+        # 找不到标题时保留旧切片：一次定位失败不应把已经能看的原版页面清掉。
+        section.layouts = slices or None
+        total += len(slices)
     return total, warnings
 
 
@@ -673,6 +722,10 @@ def ingest_pdf_file(
             doc, sections, segments, blocks, out_dir=out_dir, url_prefix=url_prefix
         )
         warnings.extend(figure_warnings)
+        layout_total, layout_warnings = _attach_layouts(
+            doc, sections, segments, out_dir=out_dir, url_prefix=url_prefix
+        )
+        warnings.extend(layout_warnings)
 
     report = IngestReport(source=source, path=str(file_path))
     report.warnings.extend(warnings)
@@ -684,6 +737,7 @@ def ingest_pdf_file(
             warnings=warnings,
             skipped=skipped,
             figures_total=0,
+            layouts_total=0,
             page_images=len(page_images),
         )
     ingest_sections(sections, db=db, source=source, path_label=str(file_path), report=report)
@@ -693,5 +747,6 @@ def ingest_pdf_file(
         warnings=warnings,
         skipped=skipped,
         figures_total=figure_total,
+        layouts_total=layout_total,
         page_images=len(page_images),
     )

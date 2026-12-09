@@ -226,6 +226,22 @@
   .statement figcaption{font-size:12px;color:var(--muted);margin-top:6px}
   .statement .fig-missing{display:inline-block;margin:10px 0;padding:6px 10px;border:1px dashed var(--amber);
     border-radius:8px;background:var(--amber-soft);color:var(--amber);font-size:12px}
+  /* 原版题面：PDF 页面切片按纸张显示；宽度可放大，放大后由外层横向滚动 */
+  .statement-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+  .statement-switch{display:inline-flex;padding:3px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+  .statement-switch button{padding:6px 12px;border-radius:8px;color:var(--muted);font-size:13px;font-weight:600}
+  .statement-switch button.active{background:var(--accent-soft);color:var(--accent)}
+  .statement-tools .hintline{flex:1;min-width:220px}
+  .statement-tools select{padding:6px 9px}
+  .layout-pages{padding:22px;background:#e9ebef;border:1px solid var(--border);border-radius:14px;overflow:auto}
+  .layout-page{width:100%;min-width:min(100%,560px);margin:0 auto 18px;background:#fff;
+    box-shadow:0 2px 10px rgba(15,23,42,.12)}
+  .layout-page:last-child{margin-bottom:0}
+  .layout-page img{display:block;width:100%;height:auto;background:#fff}
+  .layout-page-label{display:flex;justify-content:space-between;align-items:center;padding:7px 12px;
+    border-top:1px solid var(--border);background:var(--surface-2);color:var(--muted);font-size:12px}
+  .layout-missing{padding:36px 24px;text-align:center;color:var(--muted);background:var(--surface-2);
+    border:1px dashed var(--border-strong);border-radius:12px}
   pre.code{margin:10px 0 0;background:#0f172a;color:#e2e8f0;border-radius:12px;padding:14px 16px;overflow:auto;max-height:520px;font-size:12.5px;line-height:1.55}
   .method{border:1px solid var(--border);border-radius:12px;margin-bottom:12px;overflow:hidden;background:var(--surface)}
   .method-head{display:flex;align-items:center;gap:8px;padding:12px 14px;background:var(--surface-2);border-bottom:1px solid var(--border);flex-wrap:wrap}
@@ -613,7 +629,7 @@ const ROUTE = new URLSearchParams(location.search);
 const STATE = { problems:[], filter:'all', tier:'', tag:'', q:'', problem:null, tab:'statement', lang:'', revealed:0, studentCode:{}, runResult:null, diagnosis:null, adversarial:null, customInput:'', scope:'samples', model:'deepseek-flash', answerUnlocked:false, hintApproach:'', hintPid:null, hintCode:false,
   answerMethod:'', analysisMethod:'', codeMethod:'', hintUnlocked:{},
   job:null, jobDone:{}, qualityCache:{}, exportsCache:{}, merge:{name:'',cases:[],error:'',result:null,busy:false,force:false},
-  batch:false, batchResult:null, singlePlaceholder:'' };
+  batch:false, batchResult:null, singlePlaceholder:'', statementMode:'original', statementZoom:1 };
 const SOURCE_LABEL = {settings:'界面设置', env:'环境变量', file:'项目 key 文件', missing:'未配置'};
 const LANG_LABEL = {cpp:'C++', c:'C', python:'Python'};
 const LAYER_CN = {sample:'样例', boundary:'边界', tiny:'极小规模', small:'小规模', mid:'中等规模', exhaustive:'穷举', stress:'压力测试', adversarial:'对抗数据', custom:'自定义', user:'我的数据'};
@@ -710,9 +726,15 @@ function show(view){
   $('#nav-tutor').classList.toggle('active', view==='tutor');
 }
 
-const STAGE_LABEL = {spec:'题面解析失败', generator:'数据生成器未通过', references:'参考解未通过样例/对拍',
+const STAGE_LABEL = {repair:'题面/样例补全未通过（需人工核对）', spec:'题面解析失败', generator:'数据生成器未通过', references:'参考解未通过样例/对拍',
   datasets:'分层数据生成失败', hints:'提示生成失败', artifacts:'产物未达新版契约（多解/逐行解析/提示分组/数据量/题解）',
   budget:'调用预算熔断', timeout:'单题超时'};
+function repairPill(p){
+  /* 补全角标：题面/样例是补出来的，或需要人工核对——不标出来，用户会以为那就是原题 */
+  if(p.repair_flag==='human') return '<span class="status bad" title="题面/样例补全没通过，需要人工确认">待核对题面</span>';
+  if(p.repair_flag==='low') return '<span class="status wait" title="题面补全置信度低（多为插图里没有可读文字）">补全存疑</span>';
+  return '';
+}
 function statusPill(p){
   /* 任务状态优先：排队/在跑的题往往还是 draft/preparing，只看题目状态会显示成「待生成」 */
   if(p.job_status==='queued') return '<span class="status wait" title="前面的任务结束会自动开始">排队中</span>';
@@ -759,7 +781,7 @@ function renderList(){
       <div><div class="row-title">${esc(p.title)} ${p.injection?'<span class="tag inj" title="题面中包含诱导模型的文字，代码已做拦截">题面含注入</span>':''}</div>
       <div class="row-sub">${p.tags.slice(0,4).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}${p.langs.length?`<span class="tag">${esc(p.langs.join(' / '))}</span>`:''}</div></div>
       <div class="num">${p.cases} 用例</div><div class="num">${p.solutions} 解</div>
-      <div>${statusPill(p)}</div><div class="chev"><svg class="i i-sm"><use href="#i-chevron"/></svg></div>
+      <div>${statusPill(p)}${repairPill(p)}</div><div class="chev"><svg class="i i-sm"><use href="#i-chevron"/></svg></div>
     </div>`).join('');
   $$('#rows .row').forEach(el=>el.addEventListener('click',()=>location.href=`?problem=${el.dataset.id}`));
 }
@@ -772,6 +794,17 @@ async function loadLibrary(){
   const counts={all:ps.length,prepared:ps.filter(x=>x.status==='prepared').length,failed:ps.filter(x=>x.status==='failed').length};
   $$('.chip[data-filter]').forEach(c=>{ const k=c.dataset.filter; c.textContent=`${{all:'全部',prepared:'已就绪',failed:'需处理'}[k]} ${counts[k]??0}`; });
   renderList();
+  scheduleLibraryTick(ps);
+}
+
+/* 有题在生成时自动轮询：否则用户看到的永远是打开页面那一刻的快照
+   （实测：题 1 已就绪、8 份解法产物，界面上仍显示 0/5 与 0 解）。 */
+let LIB_TIMER=0;
+function scheduleLibraryTick(ps){
+  clearTimeout(LIB_TIMER);
+  const active=(ps||[]).some(x=>x.status==='preparing'||x.status==='pending');
+  if(!active) return;
+  LIB_TIMER=setTimeout(()=>{ if(!$('#view-library').hidden) loadLibrary(); }, 5000);
 }
 
 async function loadRecent(){
@@ -1196,8 +1229,14 @@ function renderDetail(p){
   };
   $('#detail-body').innerHTML=detailBody(p,groups,langs);
   bindDetail(p);
+  bindStatementView(p);
   if(STATE.tab==='practice') bindPractice(p);
   if(STATE.tab==='data') loadDataTab(p);
+  // 从题库点「待核对题面」直接跳到补全面板（hash 在动态渲染后才有目标节点）
+  if(location.hash==='#repair-panel'){
+    const panel=$('#repair-panel');
+    if(panel) panel.scrollIntoView({block:'start',behavior:'auto'});
+  }
   watchJob(p);
 }
 /* ── 题面渲染：轻量 Markdown（标题/段落/列表/代码/加粗），入参必须已 esc ── */
@@ -1295,11 +1334,78 @@ function renderStatement(raw, figures){
   return out.join('\n') || '—';
 }
 
+function statementView(p){
+  const layouts=(Array.isArray(p.layouts)?p.layouts:[]).filter(x=>x&&x.url);
+  const textHtml=`<div class="card statement">${renderStatement(esc(p.statement||''), p.figures||[])}</div>`;
+  if(!layouts.length) return `<div class="sec"><h4>题面</h4>${textHtml}</div>`;
+  const mode=STATE.statementMode==='text'?'text':'original';
+  const zoom=Number(STATE.statementZoom)||1;
+  const pages=layouts.map(x=>`<div class="layout-page" style="width:${Math.round(zoom*100)}%">
+    <img src="${esc(x.url)}" alt="${esc(p.title)} · 原 PDF 第 ${Number(x.page)||0} 页" loading="lazy">
+    <div class="layout-page-label"><span>原 PDF 第 ${Number(x.page)||0} 页</span><span>${esc(String(x.format||'svg').toUpperCase())}</span></div>
+  </div>`).join('');
+  const tools=`<div class="statement-tools">
+    <div class="statement-switch" role="group" aria-label="题面显示方式">
+      <button id="statement-original" class="${mode==='original'?'active':''}">原版排版</button>
+      <button id="statement-text" class="${mode==='text'?'active':''}">文本模式</button>
+    </div>
+    <span class="hintline">${mode==='original'?'按 PDF 原页显示，文字不能直接选择；需要复制请切到文本模式。':'可复制、可搜索；公式与缩进以原版排版为准。'}</span>
+    ${mode==='original'?`<select id="statement-zoom" aria-label="原版题面缩放">${[0.9,1,1.25,1.5].map(v=>`<option value="${v}" ${Number(STATE.statementZoom)===v?'selected':''}>${Math.round(v*100)}%</option>`).join('')}</select>`:''}
+  </div>`;
+  const body=mode==='original'
+    ? `<div class="layout-pages">${pages}</div>`
+    : textHtml;
+  return `<div class="sec"><h4>题面</h4>${tools}${body}</div>`;
+}
+function repairView(p){
+  const r=p.repair||{};
+  if(!r.status) return '';
+  const rules=Array.isArray(r.rules)?r.rules:[];
+  const issues=Array.isArray(r.issues)?r.issues:[];
+  const conf=Number(r.confidence);
+  const tone = r.need_human ? 'red' : (conf<0.5 ? 'amber' : 'green');
+  const label = r.need_human ? '需人工确认' : (conf<0.5 ? '置信度低' : '已自动补全');
+  const skipped = r.status==='skipped';
+  if(skipped && !rules.length) return '';
+  const ruleHtml = rules.map((rule,i)=>`<div class="card" style="margin-bottom:8px">
+      <div style="font-weight:500;margin-bottom:4px">${i+1}. ${esc(rule.text||'')}</div>
+      <div class="hintline">依据：${esc(rule.evidence||'未给出')}</div>
+    </div>`).join('');
+  const issueHtml = issues.map(it=>`<div class="hintline" style="margin-top:4px">· ${esc(it.detail||it.kind||'')}</div>`).join('');
+  const figHtml = r.figure_text ? `<details style="margin-top:10px">
+      <summary class="hintline" style="cursor:pointer">图里抽出的文字（按坐标，同一列即同一组）</summary>
+      <pre class="mono" style="margin-top:8px;max-height:240px;overflow:auto">${esc(r.figure_text)}</pre>
+    </details>` : '';
+  return `<div class="sec" id="repair-panel"><h4>题面补全</h4>
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <span class="pill ${tone}">${label}</span>
+        <span class="pill">置信度 ${Number.isFinite(conf)?Math.round(conf*100)+'%':'—'}</span>
+        <span class="pill">规则 ${rules.length} 条</span>
+      </div>
+      <div class="hintline">${esc(r.reason||'图中规则已转成文字，并已用样例核对；原题文字未改动。')}</div>
+      ${issueHtml}
+      ${ruleHtml?`<div style="margin-top:10px">${ruleHtml}</div>`:''}
+      ${figHtml}
+    </div></div>`;
+}
+
+function bindStatementView(p){
+  const original=$('#statement-original'), text=$('#statement-text'), zoom=$('#statement-zoom');
+  if(original) original.onclick=()=>{ STATE.statementMode='original'; renderDetail(p); };
+  if(text) text.onclick=()=>{ STATE.statementMode='text'; renderDetail(p); };
+  if(zoom) zoom.onchange=()=>{ STATE.statementZoom=Number(zoom.value)||1; renderDetail(p); };
+  $$('.layout-page img').forEach(img=>img.onerror=()=>{
+    const page=img.closest('.layout-page');
+    if(page) page.innerHTML='<div class="layout-missing">这一页的原版文件没有读到，请切到文本模式或重新回填原版页面。</div>';
+  });
+}
 function detailBody(p,groups,langs){
   if(STATE.tab==='practice'){ return practiceView(p); }
   if(STATE.tab==='statement'){
-    return `<div class="sec"><h4>题面</h4><div class="card statement">${renderStatement(esc(p.statement||''), p.figures||[])}</div></div>
-      <div class="sec"><h4>样例</h4>${(p.samples||[]).map((s,i)=>`
+    return statementView(p)
+      + repairView(p)
+      + `<div class="sec"><h4>样例</h4>${(p.samples||[]).map((s,i)=>`
         <div class="card" style="margin-bottom:10px"><div class="hintline">样例 ${i+1}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
           <div><div class="pill">输入</div><pre class="mono" style="margin:8px 0 0;max-height:180px;overflow:auto">${esc(s.input)}</pre></div>

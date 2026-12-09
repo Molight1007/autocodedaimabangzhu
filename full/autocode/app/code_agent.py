@@ -17,10 +17,30 @@ from . import judge
 from .prep_models import RefArtifact, StageFailure, STAGE_REFERENCES
 from .prep_rules import spec_block, statement_excerpt, user_blocks
 
-MAX_STEPS = 8
+MAX_STEPS = 12
 
 
-def _trial(service: Any, lang: str, code: str, stdin: str) -> str:
+def _trial(service: Any, lang: str, code: str, stdin: str,
+           cases: List[Dict[str, str]], spec: Dict[str, Any]) -> str:
+    """试跑并把结果翻成人能用的反馈。
+
+    如果这组 stdin 恰好是题面样例，就直接判"与样例是否一致"——否则模型只能
+    自己拿眼看 stdout 再回想样例输出，实测会空转掉全部步数（题 2 连续 8 步都
+    在 run，一次 final 都没交）。
+    """
+    matched = next((c for c in cases if c["input"].strip() == stdin.strip()), None)
+    if matched is not None:
+        batch = judge.run_solution(
+            lang, code, [matched],
+            checker_type=spec.get("checker_type", "exact"),
+            float_eps=float(spec.get("float_eps") or 1e-6),
+            time_limit_ms=5000,
+        )
+        head = "样例对比："
+        if batch.all_accepted:
+            return head + f"{matched['id']} 通过（与样例输出一致）。下一步直接 final。"
+        return head + f"{matched['id']} 未通过。\n" + judge.failure_hint(batch, cases=[matched])[:900]
+
     batch = judge.run_solution(
         lang, code, [{"id": "trial", "input": stdin, "expected": ""}], checker_type="exact",
         time_limit_ms=5000,
@@ -30,7 +50,7 @@ def _trial(service: Any, lang: str, code: str, stdin: str) -> str:
         return "编译错误：\n" + batch.compile_error[:800]
     body = (run.stdout or "")[:1200]
     err = (run.stderr or "")[:600]
-    return f"stdout:\n{body}\nstderr:\n{err}"
+    return f"（这组输入不是题面样例，只回显运行结果）\nstdout:\n{body}\nstderr:\n{err}"
 
 
 def solve(
@@ -41,8 +61,13 @@ def solve(
     *,
     lang: str = "python",
     max_steps: int = MAX_STEPS,
+    hint: str = "",
 ) -> RefArtifact:
-    """让模型在预算内自由试跑，最终返回通过全部样例的解。"""
+    """让模型在预算内自由试跑，最终返回通过全部样例的解。
+
+    `hint` 用于"这一份必须是某种思路"的场景（暴力解、备选解）：盲写失败后
+    同样交给能试跑的模式，避免整道题因为某一种角色写不出来而卡住。
+    """
     cases = [
         {"id": f"sample{i}", "input": s.get("input", ""), "expected": s.get("output", "")}
         for i, s in enumerate(samples, start=1)
@@ -51,8 +76,17 @@ def solve(
         user_blocks(statement_excerpt(problem), samples)
         + f"\n\n## 目标语言\nlang = {lang}\n\n## 已确认的 spec\n"
         + spec_block(spec)
-        + "\n\n请按交互协议行动：先用 run 试跑，确认后再 final。"
     )
+    if hint:
+        base += f"\n\n## 这一份解法的要求\n{hint}"
+    base += (
+        "\n\n## 读题提醒\n"
+        "题面里描述图示的行（形如 `图1: ...`）是 PDF 抽文字抽出来的，顺序会被打乱。"
+        "遇到这种题，不要凭感觉猜结构：拿样例解释里给出的具体数字反推一遍"
+        "（例如解释里写了 a=1、b=4、c=5 以及对应的输出），确认自己算出来的中间值"
+        "与样例一致，再写完整代码。不一致就打印中间值定位到底哪一组对应错了。"
+    )
+    base += "\n\n请按交互协议行动：先用 run 试跑，确认后再 final。"
     transcript = ""
     last_error = ""
     for step in range(1, max_steps + 1):
@@ -67,7 +101,7 @@ def solve(
             stdin = str(payload.get("stdin") or "")
             transcript += (
                 f"\n\n### 第 {step} 步：试跑\n输入：\n{stdin[:600]}\n"
-                f"结果：\n{_trial(service, lang, code, stdin)}"
+                f"结果：\n{_trial(service, lang, code, stdin, cases, spec)}"
             )
             continue
         if action == "final":

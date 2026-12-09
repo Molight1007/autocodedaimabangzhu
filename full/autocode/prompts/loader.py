@@ -65,6 +65,10 @@ FILE_SEGMENT = "file_segment"
 APPROACH_LABEL = "approach_label"
 ADVERSARIAL = "adversarial"
 DATASETS = "datasets"
+#: 题面/样例补全（流水线第一步）：图里的规则 → 文字，样例拆行 → 还原
+REPAIR = "repair"
+#: 补全结果的独立复核：只给规则和输入，让它算输出，与题面样例比对
+REPAIR_CHECK = "repair_check"
 
 # 精简版 v2：五段对话，一个阶段一个模板（不复用完整版模板）
 SLIM_SEGMENT = "slim_segment"
@@ -94,6 +98,7 @@ TEMPLATE_NAMES: tuple[str, ...] = (
     SPEC, GENERATOR, REF_SOLUTION, BRUTE, HINTS, PARSER, SOLUTION_PLAN, EXPLANATION, REF_AGENT,
     METHOD_ANALYSIS, CODE_NOTES, STUDENT_DIAGNOSE, FILE_SEGMENT, APPROACH_LABEL, ADVERSARIAL,
     DATASETS,
+    REPAIR, REPAIR_CHECK,
     SLIM_SEGMENT, SLIM_REPAIR, SLIM_DATASET, SLIM_DATASET_GEN, SLIM_DATASET_REVIEW,
     SLIM_REFERENCE,
     SLIM_ADVERSARIAL,

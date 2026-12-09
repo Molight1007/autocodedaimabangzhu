@@ -229,6 +229,7 @@ class Handler(BaseHTTPRequestHandler):
             ".jpeg": "image/jpeg",
             ".gif": "image/gif",
             ".webp": "image/webp",
+            ".svg": "image/svg+xml",
         }.get(target.suffix.lower(), "application/octet-stream")
         return self._send(200, target.read_bytes(), mime)
 

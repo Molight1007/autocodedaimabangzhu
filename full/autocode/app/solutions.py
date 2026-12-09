@@ -25,6 +25,12 @@ from .prep_rules import statement_excerpt, user_blocks
 
 MAX_SOLUTIONS = 5
 MAX_ALTERNATIVES = 2
+
+#: 暴力解的硬性要求：写不出最优解时至少要有一份"慢但对"的，用于小数据对拍
+BRUTE_HINT = (
+    "这一份必须是暴力枚举解：直接枚举答案空间、逐个验证，允许比正解慢得多"
+    "（只用于小数据对拍，不需要满足全部数据范围）。不要写成最优算法。"
+)
 #: 复数解法的追问提示：只在前一次少于 2 条时用一次，避免无脑多花调用
 SECOND_THOUGHT = (
     "\n\n## 补充要求\n"
@@ -188,8 +194,18 @@ def build_all(
             _tag(cpp, approaches[0] if approaches else None)
             refs["cpp/reference"] = cpp
         except StageFailure as exc:
-            # 用户口径：1 份为下限。cpp 写错不该拖垮整题，降级为单语言并记录
-            service._note(f"cpp 参考解未通过，降级为单语言：{exc.message[:100]}")
+            # 盲写不成时换"可试跑"模式：模型能拿样例判定改代码，实测比再盲写一次有效
+            service._note(f"cpp 盲写未过，切换试跑模式：{exc.message[:80]}")
+            try:
+                cpp = code_agent.solve(
+                    service, problem, spec, samples, lang="cpp", max_steps=5,
+                    hint=_hint(approaches[0] if approaches else None),
+                )
+                _tag(cpp, approaches[0] if approaches else None)
+                refs["cpp/reference"] = cpp
+            except StageFailure as fallback_exc:
+                # 用户口径：1 份为下限。cpp 写错不该拖垮整题，降级为单语言并记录
+                service._note(f"cpp 参考解未通过，降级为单语言：{fallback_exc.message[:100]}")
     else:
         service._note("环境缺 g++：cpp 参考解跳过")
 
@@ -201,8 +217,18 @@ def build_all(
         brute.approach = "暴力枚举"
         refs["python/brute"] = brute
     except StageFailure as exc:
-        # 暴力解只用于小数据对拍；写不出来时降级为"无对拍"，不阻断主解
-        service._note(f"暴力解未通过，降级为无对拍：{exc.message[:100]}")
+        service._note(f"暴力解盲写未过，切换试跑模式：{exc.message[:80]}")
+        try:
+            brute = code_agent.solve(
+                service, problem, spec, samples, lang="python", max_steps=3,
+                hint=BRUTE_HINT,
+            )
+            brute.role = "brute"
+            _tag(brute, {"name": "暴力枚举", "desc": ""})
+            refs["python/brute"] = brute
+        except StageFailure as fallback_exc:
+            # 暴力解只用于小数据对拍；写不出来时降级为"无对拍"，不阻断主解
+            service._note(f"暴力解未通过，降级为无对拍：{fallback_exc.message[:100]}")
 
     # 备选解：不同思路；受总份数与单题预算约束
     slots = min(MAX_ALTERNATIVES, max(0, MAX_SOLUTIONS - len(refs)))
@@ -237,6 +263,20 @@ def build_all(
                 "这次必须换一种控制流：例如先排序、先建索引、改变遍历顺序或换数据结构，"
                 "不要沿用逐层嵌套扫描。若确实做不到，明确在注释里说明，不要交换壳版本。"
             )
+        if artifact is None:
+            # 盲写两次都没过，交给能试跑的模式；仍要求换思路，不许换壳
+            if service._calls_this_run < max(1, service.call_cap - 2):
+                try:
+                    artifact = code_agent.solve(
+                        service, problem, spec, samples, lang="python", max_steps=4,
+                        hint=approach_hint,
+                    )
+                    if is_reskin(artifact.code, refs, artifact.lang):
+                        service._note(f"备选解「{approach['name']}」与已有解结构相同，丢弃")
+                        artifact = None
+                except StageFailure as fallback_exc:
+                    service._note(f"备选解 {approach['name']} 试跑也没过：{fallback_exc.message[:100]}")
+                    artifact = None
         if artifact is None:
             continue
         _tag(artifact, approach)

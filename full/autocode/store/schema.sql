@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS problems (
   data_plan_json TEXT,                                    -- LLM 数据计划 + 实际产出（分组/档位/条数）
   artifact_version INTEGER,                               -- 产出它的流程版本；NULL/低于当前版=旧版待升级
   algorithm_tags TEXT,                                    -- 受控词表标签 JSON
+  repair_json TEXT,                                       -- 题面/样例补全结果（图内规则 + 修正后的样例 + 依据）
   created_at TEXT,
   updated_at TEXT,
   UNIQUE(statement_key)
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS problem_figures (
   after_line INTEGER DEFAULT 0,                           -- 插入位置：题面内第 N 行之后（0=题首）
   after_text TEXT NOT NULL DEFAULT '',                    -- 该行的原文片段：行号会随抽取规则漂移，靠它重新定位
   ordinal INTEGER NOT NULL DEFAULT 1,                     -- 同题内展示顺序
+  inner_text TEXT NOT NULL DEFAULT '',                    -- 图里抽出的文字（按坐标重排）：正文抽不到、但规则常在图里
   created_at TEXT,
   UNIQUE(problem_id, label),
   FOREIGN KEY(problem_id) REFERENCES problems(id) ON DELETE CASCADE
@@ -294,3 +296,22 @@ CREATE TABLE IF NOT EXISTS tutor_turns (
   FOREIGN KEY(session_id) REFERENCES tutor_sessions(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_tutor_turn_session ON tutor_turns(session_id, seq);
+
+-- ── 题面原版排版（只负责显示，不参与 LLM / 导出）────────────────────────────
+-- 一题可能跨多页，所以按“页面切片”逐条存；path 指向 PDF 导出的 SVG（失败时为 PNG）。
+-- `statement_md` 保持原样：模型、搜索、复制与导出仍使用文本，避免显示改动影响出题链路。
+CREATE TABLE IF NOT EXISTS problem_layouts (
+  id INTEGER PRIMARY KEY,
+  problem_id INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,                         -- 题面内第几页切片，从 1 开始
+  source_page INTEGER NOT NULL,                     -- 原 PDF 页码，从 1 开始
+  bbox_json TEXT NOT NULL,                          -- [x0,y0,x1,y1]，单位 pt
+  path TEXT NOT NULL,                               -- /assets/<卷>/layout/<题>-p<页>.svg
+  format TEXT NOT NULL DEFAULT 'svg',               -- svg | png
+  width_pt REAL NOT NULL DEFAULT 0,
+  height_pt REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE(problem_id, ordinal),
+  FOREIGN KEY(problem_id) REFERENCES problems(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS ix_problem_layouts ON problem_layouts(problem_id, ordinal);

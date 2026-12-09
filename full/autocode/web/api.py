@@ -30,6 +30,8 @@ from ..app import jobs
 from ..app.prep_models import ARTIFACT_VERSION
 from ..app.prep_store import PrepStore
 from ..app.quality import score_problem
+from .api_layers import layer_previews
+from .api_repair import repair_detail
 from ..llm.client import DEFAULT_MODEL, LlmConfigError, load_config
 from ..llm.settings import effective as saved_settings
 from ..llm.settings import update_fields
@@ -46,7 +48,7 @@ RUNNING: Dict[int, subprocess.Popen] = {}
 
 
 def _figure_url(path_value: Any) -> str:
-    """题目插图的地址。
+    """题目插图与原版页面的地址。
 
     网页版页面在 http:// 下，`/assets/...` 交给 server 的 `_serve_asset` 即可；
     桌面版页面是 file://，同源路径会被解析成盘符根目录（`file:///D:/assets/...`），
@@ -65,9 +67,34 @@ def _figure_url(path_value: Any) -> str:
         raw = target.read_bytes()
     except OSError:
         return rel
-    suffix = target.suffix.lower().lstrip(".") or "png"
-    mime = "image/jpeg" if suffix in ("jpg", "jpeg") else f"image/{suffix}"
+    suffix = target.suffix.lower()
+    mime = {
+        ".svg": "image/svg+xml",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+    }.get(suffix, f"image/{suffix.lstrip('.') or 'png'}")
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+def _display_assets(problem_id: int):
+    """题面显示资产：插图 + PDF 原版页面。老库缺表时统一当空，前端自行退回。"""
+    try:
+        figures = _rows(
+            "SELECT label, page, bbox_json, path, kind, width, height, after_line, after_text"
+            " FROM problem_figures WHERE problem_id=? ORDER BY ordinal, id",
+            (problem_id,),
+        )
+    except Exception:  # noqa: BLE001
+        figures = []
+    try:
+        layouts = _rows(
+            "SELECT ordinal, source_page, bbox_json, path, format, width_pt, height_pt"
+            " FROM problem_layouts WHERE problem_id=? ORDER BY ordinal, id",
+            (problem_id,),
+        )
+    except Exception:  # noqa: BLE001
+        layouts = []
+    return figures, layouts
+
 
 __all__ = [
     "overview",
@@ -165,6 +192,13 @@ def overview() -> Dict[str, Any]:
     }
 
 
+def _row_repair_flag(raw: Any) -> str:
+    """列表页角标；口径在 `repair_service.repair_flag`，这里只做 JSON 解析。"""
+    from ..app.repair_service import repair_flag
+
+    return repair_flag(_jsonable(raw))
+
+
 def problem_list() -> List[Dict[str, Any]]:
     rows = _rows(
         "SELECT p.id, p.title, p.status, p.failed_stage, p.tier, p.tags_json, p.algorithm_tags,"
@@ -174,7 +208,8 @@ def problem_list() -> List[Dict[str, Any]]:
         " (SELECT GROUP_CONCAT(DISTINCT lang) FROM reference_solutions s"
         "  WHERE s.problem_id=p.id AND verified=1) AS langs,"
         " (SELECT j.status FROM generation_jobs j WHERE j.problem_id=p.id"
-        "  ORDER BY j.id DESC LIMIT 1) AS job_status"
+        "  ORDER BY j.id DESC LIMIT 1) AS job_status,"
+        " p.repair_json"
         " FROM problems p ORDER BY p.id"
     )
     out: List[Dict[str, Any]] = []
@@ -199,6 +234,7 @@ def problem_list() -> List[Dict[str, Any]]:
                 "job_status": row["job_status"] or "",
                 "tags": algo,
                 "injection": bool(tags.get("injection_tokens")),
+                "repair_flag": _row_repair_flag(row["repair_json"]),
             }
         )
     return out
@@ -223,33 +259,7 @@ def problem_detail(pid: int) -> Dict[str, Any]:
     # edge/tiny/small/mid/max 是 size_class（档位），不是 layer。历史 bug 把两者混用，
     # 导致预览只命中 sample+stress 两层、每层 2 条 → UI 上永远只看到 3 条数据。
     # 现在按真实 layer 遍历，并在每层内按档位均衡取样，让「分级」在页面上可见。
-    previews: Dict[str, List[Dict[str, Any]]] = {}
-    for layer in ("sample", "boundary", "exhaustive", "stress", "adversarial", USER_LAYER):
-        rows = _rows(
-            "SELECT input_data, expected_output, size_class, trust_level FROM test_cases"
-            " WHERE problem_id=? AND layer=? ORDER BY ordinal LIMIT 60",
-            (pid, layer),
-        )
-        picked: List[Any] = []
-        per_size: Dict[str, int] = {}
-        for r in rows:
-            size = str(r["size_class"] or "")
-            if per_size.get(size, 0) >= 2:
-                continue
-            per_size[size] = per_size.get(size, 0) + 1
-            picked.append(r)
-            if len(picked) >= 8:
-                break
-        if picked:
-            previews[layer] = [
-                {
-                    "input": r["input_data"][:1200],
-                    "output": (r["expected_output"] or "")[:600],
-                    "size": r["size_class"],
-                    "trust": r["trust_level"],
-                }
-                for r in picked
-            ]
+    previews = layer_previews(pid, _rows)
     solutions = _rows(
         "SELECT lang, role, approach, complexity, verified, is_primary, verification_level, code,"
         " line_notes_json FROM reference_solutions WHERE problem_id=?"
@@ -263,16 +273,9 @@ def problem_detail(pid: int) -> Dict[str, Any]:
     )
     hints = _filter_latest_hint_batch(hints)
     similar = _rows("SELECT url, title, platform, note FROM similar_problems WHERE problem_id=?", (pid,))
-    # 题目插图：老库可能还没有该表（首次启动时 init_schema 会建），查不到就当空
-    try:
-        figures = _rows(
-            "SELECT label, page, bbox_json, path, kind, width, height, after_line, after_text"
-            " FROM problem_figures WHERE problem_id=? ORDER BY ordinal, id",
-            (pid,),
-        )
-    except Exception:  # noqa: BLE001
-        figures = []
+    figures, layouts = _display_assets(pid)
     algorithm_tags = _jsonable(problem["algorithm_tags"])
+    repair = _jsonable(problem["repair_json"]) or {}
     advice = ""
     if problem["status"] == "failed":
         from ..app.prep_rules import failure_advice
@@ -304,6 +307,7 @@ def problem_detail(pid: int) -> Dict[str, Any]:
             "traps": spec.get("traps") or [],
         },
         "samples": samples,
+        "repair": repair_detail(repair if isinstance(repair, dict) else {}),
         "figures": [
             {
                 "label": f["label"],
@@ -317,6 +321,18 @@ def problem_detail(pid: int) -> Dict[str, Any]:
                 "after_text": str((f["after_text"] if "after_text" in f.keys() else "") or ""),
             }
             for f in figures
+        ],
+        "layouts": [
+            {
+                "ordinal": int(item["ordinal"] or 0),
+                "page": int(item["source_page"] or 0),
+                "bbox": _jsonable(item["bbox_json"]) or [],
+                "url": _figure_url(item["path"]),
+                "format": str(item["format"] or "svg"),
+                "width": float(item["width_pt"] or 0),
+                "height": float(item["height_pt"] or 0),
+            }
+            for item in layouts
         ],
         "layers": [{"layer": r["layer"], "count": r["n"]} for r in layers],
         "data_plan": _jsonable(problem["data_plan_json"]) if "data_plan_json" in problem.keys() else {},

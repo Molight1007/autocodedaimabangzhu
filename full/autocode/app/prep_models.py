@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Tuple
 
+STAGE_REPAIR = "repair"
 STAGE_SPEC = "spec"
 STAGE_GENERATOR = "generator"
 STAGE_REFERENCES = "references"
@@ -22,6 +23,7 @@ STAGE_HINTS = "hints"
 STAGE_ARTIFACTS = "artifacts"
 
 STAGE_ORDER: tuple[str, ...] = (
+    STAGE_REPAIR,
     STAGE_SPEC,
     STAGE_GENERATOR,
     STAGE_REFERENCES,
@@ -64,7 +66,9 @@ GENERATOR_TIMEOUT_MS = 20_000  # 上限题（n=1e5）Python 生成器 5s 不够�
 
 MAX_SPEC_ATTEMPTS = 3
 MAX_GENERATOR_ATTEMPTS = 8
-MAX_REF_ATTEMPTS = 8
+# 盲写重试：连续 4 次写不对就交给"可试跑"的 agent。盲写 8 次实测纯烧钱
+# （题 2：python 8 次 + cpp 8 次全部失败，agent 3 步就写对）。
+MAX_REF_ATTEMPTS = 4
 MAX_BRUTE_ATTEMPTS = 2
 MAX_HINTS_ATTEMPTS = 2
 
@@ -182,6 +186,7 @@ class PrepReport:
     error: str = ""
     stages: List[StageRecord] = field(default_factory=list)
     spec: Dict[str, Any] = field(default_factory=dict)
+    repair: Dict[str, Any] = field(default_factory=dict)
     generator_ok: bool = False
     refs: List[RefArtifact] = field(default_factory=list)
     layers: Dict[str, int] = field(default_factory=dict)
@@ -201,6 +206,7 @@ class PrepReport:
             "error": self.error,
             "stages": [stage.to_dict() for stage in self.stages],
             "spec": self.spec,
+            "repair": self.repair,
             "generator_ok": self.generator_ok,
             "refs": [ref.to_dict() for ref in self.refs],
             "layers": self.layers,

@@ -24,9 +24,11 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Seque
 #: v5=problems.artifact_version（产物流程版本，见 `_COLUMN_MIGRATIONS` 注释），
 #: v6=generation_jobs.queued_at（生成任务改成排队执行），
 #: v7=problem_figures.after_text（插图锚点），
-#: v8=建模对话三表（problem_guides / tutor_sessions / tutor_turns，纯新增）。
+#: v8=建模对话三表（problem_guides / tutor_sessions / tutor_turns，纯新增），
+#: v9=problem_layouts（PDF 原版题面页面切片，纯新增），
+#: v10=problems.repair_json + problem_figures.inner_text（题面/样例补全）。
 #: 迁移全部幂等；版本号只用于记录升级历史，不参与业务判断。
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 10
 PRAGMA_BUSY_TIMEOUT_MS = 5000
 
 _SCHEMA_FILE = Path(__file__).resolve().parent / "schema.sql"
@@ -122,6 +124,8 @@ class Database:
             # v5：产物流程版本。老库补列后为 NULL ⇒ 一律视为旧版待升级。
             ("artifact_version", "INTEGER"),
             ("algorithm_tags", "TEXT"),
+            # v10：题面/样例补全结果（图里的规则 + 修正后的样例 + 依据）。
+            ("repair_json", "TEXT"),
         ),
         # v2：数据来源标记（用户合并进来的数据 source='user'）
         "test_cases": (
@@ -143,6 +147,8 @@ class Database:
         # （分式合并后同一页可能少几行），空串表示旧数据、仍按行号定位。
         "problem_figures": (
             ("after_text", "TEXT NOT NULL DEFAULT ''"),
+            # v10：图内文字按坐标重排后的文本。规则常只画在图里，正文抽不到。
+            ("inner_text", "TEXT NOT NULL DEFAULT ''"),
         ),
     }
 

@@ -160,6 +160,36 @@ def extract_code(text: str, lang: str = LANG_PYTHON) -> str:
     return raw.strip()
 
 
+def generator_integrity_issue(code: str) -> Optional[str]:
+    """检查抽出来的生成器代码是不是一份**完整可运行的文件**。
+
+    为什么要这一步：重试反馈里写了"请在这份代码上定位修改，不要从零重写"，模型
+    就只交改动的几行；`extract_code` 把围栏内容原样当整份文件落盘，于是 `main.py`
+    第一行成了函数体语句，执行必然 `NameError`。实测题「数据抢修」连续 8 次都报
+    `main.py line 1 ... NameError`，被误判成"格式过难"。
+
+    只查确定错的，不查风格：
+    - 能 `compile()`（语法完整）；
+    - 首行不是缩进语句（片段特征）；
+    - 读得到命令行参数（不读 `sys.argv` 就拿不到 seed/profile）。
+
+    返回 `None` 表示通过，否则返回可直接喂回模型的错误说明。
+    """
+    src = str(code or "")
+    if not src.strip():
+        return "代码为空"
+    try:
+        compile(src, "<generator>", "exec")
+    except SyntaxError as exc:
+        return f"语法不完整：第 {exc.lineno} 行 {exc.msg}"
+    first = next((line for line in src.splitlines() if line.strip()), "")
+    if first[:1] in (" ", "\t"):
+        return "首行就是缩进语句，说明这是片段而不是完整文件"
+    if "argv" not in src:
+        return "没有读取命令行参数（sys.argv），拿不到 seed 和 profile"
+    return None
+
+
 def hint_quality_issue(content: str) -> Optional[str]:
     """L1~L3 代码块检测；返回命中原因（None 表示干净）。
 
