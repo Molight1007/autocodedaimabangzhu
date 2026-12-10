@@ -227,7 +227,7 @@ def cmd_desktop(args: argparse.Namespace) -> int:
 
 def cmd_ui(args: argparse.Namespace) -> int:
     from .web.server import serve
-    serve(port=args.port, open_browser=not args.no_browser)
+    serve(port=args.port, open_browser=not args.no_browser, host=args.host)
     return 0
 
 
@@ -700,6 +700,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ui = sub.add_parser("ui", help="启动本地题库工作台")
     p_ui.add_argument("--port", type=int, default=8765)
+    p_ui.add_argument("--host", default="127.0.0.1", help="绑定地址（默认仅本机）")
     p_ui.add_argument("--no-browser", action="store_true")
     p_ui.set_defaults(func=cmd_ui)
 

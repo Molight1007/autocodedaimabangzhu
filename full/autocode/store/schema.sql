@@ -315,3 +315,16 @@ CREATE TABLE IF NOT EXISTS problem_layouts (
   FOREIGN KEY(problem_id) REFERENCES problems(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_problem_layouts ON problem_layouts(problem_id, ordinal);
+
+-- 助教问答留痕（2026-12-09）：题目详情页「助教」标签页，一问一答各存一条。
+-- user 字段为登录账号扩展位（当前 web 层无账号区分，统一 default）。
+CREATE TABLE IF NOT EXISTS ta_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  problem_id INTEGER NOT NULL,
+  user TEXT NOT NULL DEFAULT 'default',
+  role TEXT NOT NULL,                               -- user | ta
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(problem_id) REFERENCES problems(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS ix_ta_messages ON ta_messages(problem_id, user, id);

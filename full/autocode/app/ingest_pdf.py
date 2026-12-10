@@ -30,6 +30,7 @@ from .ingest_csp import (
     ingest_sections,
     parse_samples,
 )
+from .sample_numbers import strip_sample_block_numbers
 from .pdf_figures import (
     FigureBlock,
     enum_figures,
@@ -480,6 +481,9 @@ def build_sections(
     for ordinal, segment in enumerate(segments, start=1):
         adjusted = _snap_start(lines, segment)
         block = _trim_trailing_artifacts(list(lines[adjusted.start_line - 1 : adjusted.end_line]))
+        # 样例框里「独立成行」的 PDF 行号（行号1↵数据1↵行号2↵数据2…）先剥掉，
+        # 题面与样例都从清洗后的行来；插图 after_line 靠 line_map 重定位。
+        block, line_map = strip_sample_block_numbers(block)
         samples, _external, warnings = parse_samples(block, section_title=adjusted.title)
         complete = [item for item in samples if item.input_text and item.output_text]
         if not complete:
@@ -501,6 +505,7 @@ def build_sections(
                 slug=adjusted.slug,
                 lines=block,
                 source_id=f"{source_id_prefix}-{adjusted.slug}",
+                line_map=line_map,
             )
         )
     return sections, skipped
@@ -579,7 +584,12 @@ def _attach_figures(
             # 每张图优先用自己位置；模型只给了一个总位置时退回 after_line。
             # 转题面内相对行号：1 = 标题之后、正文之前
             absolute = segment.figure_positions.get(figure_id) or segment.after_line
-            item["after_line"] = max(1, absolute - segment.start_line + 1) if absolute else 1
+            relative = max(1, absolute - segment.start_line + 1) if absolute else 1
+            # 样例行号剥离会整体位移块内行号：按 line_map 重定位（找不到就保持原值，
+            # 渲染/导出还有 after_text 文本锚点兜底）
+            if section.line_map:
+                relative = section.line_map.get(relative, relative)
+            item["after_line"] = relative
             figures.append(item)
         section.figures = figures
         total += len(figures)
@@ -599,7 +609,12 @@ def _attach_layouts(
     out_dir: Path,
     url_prefix: str,
 ) -> Tuple[int, List[str]]:
-    """为已入库题目导出 PDF 原版页面切片，并挂到 `section.layouts`。"""
+    """为已入库题目导出 PDF 原版页面切片，并挂到 `section.layouts`。
+
+    切片固定落 `out_dir/layout/` 子目录：URL 约定是 `{url_prefix}/layout/<文件名>`，
+    layout_service 回填路径也写同一子目录；2026-12-09 前导入路径漏了这层，
+    文件平铺在 assets/<卷名>/ 下，前端按 URL 取图 404（"原版文件没有读到"）。
+    """
     records, warnings = export_problem_layouts(
         doc,
         boundaries=[{"slug": item.slug, "title": item.title} for item in segments],
@@ -607,7 +622,7 @@ def _attach_layouts(
             {"slug": item.slug, "title": item.title, "figures": item.figures}
             for item in sections
         ],
-        out_dir=out_dir,
+        out_dir=Path(out_dir) / "layout",
         url_prefix=url_prefix,
     )
     total = 0

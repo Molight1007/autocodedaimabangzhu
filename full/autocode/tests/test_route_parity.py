@@ -16,7 +16,8 @@ _ROUTE_RE = re.compile(r'path == "([^"]+)"')
 
 
 def _routes(relative: str) -> set[str]:
-    return set(_ROUTE_RE.findall((_AUTOCODE / relative).read_text(encoding="utf-8")))
+    # 只对齐 /api/ 开头的路由：页面路由（如 web 端的 /login 登录页）桌面桥天然没有
+    return {r for r in _ROUTE_RE.findall((_AUTOCODE / relative).read_text(encoding="utf-8")) if r.startswith("/api/")}
 
 
 class TestRouteParity(unittest.TestCase):

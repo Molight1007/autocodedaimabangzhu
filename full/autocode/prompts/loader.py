@@ -90,6 +90,7 @@ SLIM_LADDER_L4 = "slim_ladder_L4"
 SLIM_EXPLAIN_CHECK = "slim_explain_check"
 SLIM_REACT = "slim_react"
 SLIM_JUDGE = "slim_judge"
+SLIM_TA_CHAT = "slim_ta_chat"  # 题目详情页「助教」自由问答（先思路后代码，不判题）
 # 建模对话（完整版独立功能，不复用 slim_* 那套）
 TUTOR_GUIDE = "tutor_guide"  # 题面 + 参考解 → 四层引导树（规范 v1）
 TUTOR_TURN = "tutor_turn"    # 单轮判定：ask + must + 学生本轮回答 → verdict/reply
@@ -104,6 +105,7 @@ TEMPLATE_NAMES: tuple[str, ...] = (
     SLIM_ADVERSARIAL,
     SLIM_ADVERSARIAL_REVIEW, SLIM_VISION,
     SLIM_PROBE, SLIM_LADDER, SLIM_LADDER_L4, SLIM_EXPLAIN_CHECK, SLIM_REACT, SLIM_JUDGE,
+    SLIM_TA_CHAT,
     TUTOR_GUIDE, TUTOR_TURN,
 )
 

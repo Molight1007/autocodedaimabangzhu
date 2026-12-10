@@ -267,5 +267,64 @@ class TestHeavyConcurrency(ServerCase):
         self.assertEqual(sorted(statuses), [200, 200])
 
 
+class TestPdfUploadRoute(ServerCase):
+    """`/api/import/pdf/upload`：raw 字节上传的守卫与落盘。"""
+
+    ROUTE = web_server.PDF_UPLOAD_ROUTE
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.uploads = Path(self._tmp.name) / "uploads"
+        self._dir_patch = patch.object(web_server, "UPLOADS_DIR", self.uploads)
+        self._dir_patch.start()
+
+    def tearDown(self) -> None:
+        self._dir_patch.stop()
+        super().tearDown()
+
+    def post_pdf(self, data: bytes, name: str = "卷.pdf", ctype: str = "application/pdf"):
+        from urllib.parse import quote
+
+        return self.request(
+            "POST", f"{self.ROUTE}?name={quote(name)}", body=data,
+            headers={"Content-Type": ctype},
+        )
+
+    def test_wrong_content_type_415(self) -> None:
+        """application/pdf 之外的类型一律拒（text/plain 简单请求 CSRF 不放行）。"""
+        status, payload = self.post_pdf(b"%PDF-x", ctype="text/plain")
+        self.assertEqual(status, 415)
+        self.assertIn("application/pdf", payload["error"])
+
+    def test_not_pdf_magic_400(self) -> None:
+        status, payload = self.post_pdf(b"hello, not a pdf")
+        self.assertEqual(status, 400)
+        self.assertIn("%PDF", payload["error"])
+
+    def test_oversize_413(self) -> None:
+        with patch.object(web_server, "PDF_UPLOAD_MAX_BYTES", 16):
+            status, payload = self.post_pdf(b"%PDF-" + b"x" * 16)
+        self.assertEqual(status, 413)
+        self.assertIn("字节", payload["error"])
+
+    def test_valid_upload_reaches_import_and_sanitizes_name(self) -> None:
+        captured: dict = {}
+
+        def fake_import_pdf(payload):
+            captured["path"] = payload["path"]
+            return {"imported": [{"id": 1, "title": "t"}]}
+
+        with patch.object(web_server.api, "import_pdf", fake_import_pdf):
+            status, payload = self.post_pdf(
+                b"%PDF-1.7\n%fake\n", name="../../evil.py"
+            )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["imported"][0]["id"], 1)
+        saved = Path(captured["path"])
+        self.assertEqual(saved.parent, self.uploads)
+        self.assertTrue(saved.name.endswith("evil.py.pdf"))  # 目录部分剥掉 + 强制 .pdf 后缀
+        self.assertTrue(saved.read_bytes().startswith(b"%PDF"))
+
+
 if __name__ == "__main__":
     unittest.main()

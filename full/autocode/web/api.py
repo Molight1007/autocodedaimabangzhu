@@ -125,6 +125,9 @@ __all__ = [
     "tutor_start",
     "tutor_answer",
     "tutor_session",
+    "ta_ask",
+    "ta_clear",
+    "ta_history",
     "MODELS",
     "LAYER_ORDER",
 ]
@@ -778,4 +781,12 @@ from .api_tutor import (  # noqa: E402,F401
     tutor_problems,
     tutor_session,
     tutor_start,
+)
+
+# ── 助教问答（题目详情页「助教」标签页）──────────────────────────────────────
+# 实现在 `api_ta.py`，同样拆文件守行数门禁。
+from .api_ta import (  # noqa: E402,F401
+    ta_ask,
+    ta_clear,
+    ta_history,
 )

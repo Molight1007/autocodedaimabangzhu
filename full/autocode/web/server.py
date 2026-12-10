@@ -7,8 +7,9 @@
    这一条挡 DNS rebinding（攻击者把自己的域名解析到 127.0.0.1 来读全量题库）。
 2. **POST 强制 `application/json`**：否则 415。`text/plain`、`application/x-www-form-urlencoded`
    属于 CORS 简单请求、不触发预检，攻击者靠它绕开浏览器保护——直接按类型拒掉。
+   唯一例外：`/api/import/pdf/upload` 收 `application/pdf` 原始字节（该类型同样触发预检）。
 3. **Origin 同源校验**：请求带 Origin 且 host 不在白名单 → 403（不带 Origin 的 curl/脚本放行）。
-4. **请求体上限 2MB**：否则 413（防打满内存）。
+4. **请求体上限 2MB**：否则 413（防打满内存）；PDF 上传路由单独放宽到 64MB。
 5. **重活限并发**：`/api/run`、`/api/diagnose` 会编译并执行代码，`Semaphore(2)`，
    拿不到就 429（不排队，避免请求堆积把服务器拖死）。
 
@@ -19,22 +20,31 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import api
+from . import api, auth
 
 STATIC = Path(__file__).resolve().parent / "static"
 
 # ── 安全策略常量（测试直接引用，改这里就是改策略）─────────────────────────
-ALLOWED_HOSTS = ("127.0.0.1", "localhost", "::1")
+# 本机默认只认回环；serve(host=...) 绑非回环地址时会把该地址追加进来（公网部署用）。
+ALLOWED_HOSTS = ["127.0.0.1", "localhost", "::1"]
 MAX_BODY_BYTES = 2 * 1024 * 1024
 REQUIRED_POST_CONTENT_TYPE = "application/json"
 HEAVY_ROUTES = ("/api/run", "/api/diagnose", "/api/tutor/guide", "/api/tutor/answer")
 HEAVY_CONCURRENCY = 2
+
+# PDF 上传专用路由：浏览器选文件走 raw 字节（不是 JSON）。application/pdf 不属于
+# CORS 简单请求类型（会触发预检），CSRF 面与 JSON 路由一致；上限单独放宽到 64MB。
+PDF_UPLOAD_ROUTE = "/api/import/pdf/upload"
+PDF_UPLOAD_MAX_BYTES = 64 * 1024 * 1024
+UPLOADS_DIR = Path(__file__).resolve().parents[2] / "data" / "uploads"
 
 _HEAVY_SLOTS = threading.Semaphore(HEAVY_CONCURRENCY)
 
@@ -126,7 +136,13 @@ class Handler(BaseHTTPRequestHandler):
             self._reject(403, "forbidden host")
             return 403
         if self.command == "POST":
-            if not content_type_ok(self.headers.get("Content-Type")):
+            route = urlparse(self.path).path
+            ctype = str(self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if route == PDF_UPLOAD_ROUTE:
+                if ctype != "application/pdf":
+                    self._reject(415, "PDF 上传必须是 application/pdf")
+                    return 415
+            elif not content_type_ok(self.headers.get("Content-Type")):
                 self._reject(415, "POST 必须是 application/json")
                 return 415
             if not origin_allowed(self.headers.get("Origin"), self.headers.get("Host")):
@@ -138,8 +154,9 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self._reject(400, "invalid content-length")
                 return 400
-            if length > MAX_BODY_BYTES:
-                self._reject(413, f"请求体超过 {MAX_BODY_BYTES} 字节")
+            body_limit = PDF_UPLOAD_MAX_BYTES if route == PDF_UPLOAD_ROUTE else MAX_BODY_BYTES
+            if length > body_limit:
+                self._reject(413, f"请求体超过 {body_limit} 字节")
                 return 413
         return None
 
@@ -179,6 +196,17 @@ class Handler(BaseHTTPRequestHandler):
         if self._guard() is not None:
             return
         path = urlparse(self.path).path
+        # 登录门：启用后除 /login 外都要会话 cookie；页面 302 到 /login，接口 401
+        if auth.enabled() and not auth.cookie_ok(self):
+            if path == "/login":
+                return self._send(200, auth.login_page().encode("utf-8"), "text/html; charset=utf-8")
+            if path.startswith("/api/"):
+                return self._json({"error": "未登录", "need_login": True}, 401)
+            self.send_response(302)
+            self.send_header("Location", "/login")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         try:
             if path in ("/", "/index.html"):
                 return self._send(
@@ -246,6 +274,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(api.list_exports(pid))
         if sub == "job":
             return self._json(api.job_status(pid))
+        if sub == "ta-history":
+            return self._json(api.ta_history(pid))
         return self._json({"error": "not found"}, 404)
 
     # ── POST ───────────────────────────────────────────────────────────────
@@ -253,6 +283,14 @@ class Handler(BaseHTTPRequestHandler):
         if self._guard() is not None:
             return
         path = urlparse(self.path).path
+        # 登录门：/api/login 发会话 cookie；其余接口未登录一律 401
+        if auth.enabled():
+            if path == "/api/login":
+                return self._handle_login()
+            if not auth.cookie_ok(self):
+                return self._json({"error": "未登录", "need_login": True}, 401)
+        if path == PDF_UPLOAD_ROUTE:
+            return self._handle_pdf_upload()
         payload = self._read_payload()
         if payload is None:
             return
@@ -273,6 +311,73 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch_post(path, payload)
         except ValueError:
             self._json({"error": "invalid id"}, 400)
+        except Exception as exc:  # noqa: BLE001
+            self._json({"error": str(exc)}, 500)
+        finally:
+            if acquired:
+                _HEAVY_SLOTS.release()
+
+    def _handle_login(self) -> None:
+        """校验账号密码 → Set-Cookie 会话令牌（14 天，HttpOnly）。"""
+        payload = self._read_payload()
+        if not isinstance(payload, dict) or not auth.verify(
+            str(payload.get("user") or ""), str(payload.get("password") or "")
+        ):
+            return self._json({"error": "账号或密码不对"}, 401)
+        body = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header(
+            "Set-Cookie",
+            f"{auth.COOKIE_NAME}={auth.token_value()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600",
+        )
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle_pdf_upload(self) -> None:
+        """浏览器选 PDF 上传（raw 字节）→ 落盘 data/uploads → 复用 import_pdf 流水线。
+
+        路径参数只有 `?name=<文件名>`；文件名走 Path.name 剥目录，防穿越；
+        内容必须是 `%PDF` 开头（application/pdf 的 Content-Type 可伪造）。
+        """
+        acquired = False
+        try:
+            acquired = _HEAVY_SLOTS.acquire(blocking=False)
+            if not acquired:
+                body = json.dumps({"error": "并发已满，稍后重试"}, ensure_ascii=False).encode("utf-8")
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Retry-After", "1")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self._json({"error": "invalid content-length"}, 400)
+                return
+            if length <= 0 or length > PDF_UPLOAD_MAX_BYTES:
+                self._json({"error": f"PDF 大小需在 1 ~ {PDF_UPLOAD_MAX_BYTES} 字节之间"}, 413)
+                return
+            data = self.rfile.read(length)
+            if not data.startswith(b"%PDF"):
+                self._json({"error": "不是有效的 PDF 文件（缺少 %PDF 头）"}, 400)
+                return
+            qs = parse_qs(urlparse(self.path).query)
+            safe = Path(str(qs.get("name", ["题卷.pdf"])[0])).name.strip() or "题卷.pdf"
+            if not safe.lower().endswith(".pdf"):
+                safe += ".pdf"
+            UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            target = UPLOADS_DIR / f"{stamp}_{safe}"
+            n = 1
+            while target.exists():
+                target = UPLOADS_DIR / f"{stamp}_{n}_{safe}"
+                n += 1
+            target.write_bytes(data)
+            self._result(api.import_pdf({"path": str(target)}))
         except Exception as exc:  # noqa: BLE001
             self._json({"error": str(exc)}, 500)
         finally:
@@ -312,6 +417,12 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/problems/") and path.endswith("/cases"):
             pid = int([item for item in path.split("/") if item][2])
             return self._result(api.merge_cases({**body, "problem_id": pid}))
+        if path.startswith("/api/problems/") and path.endswith("/ta-ask"):
+            pid = int([item for item in path.split("/") if item][2])
+            return self._result(api.ta_ask({**body, "problem_id": pid}))
+        if path.startswith("/api/problems/") and path.endswith("/ta-clear"):
+            pid = int([item for item in path.split("/") if item][2])
+            return self._result(api.ta_clear({**body, "problem_id": pid}))
         if path.startswith("/api/problems/") and path.endswith("/delete"):
             pid = int([item for item in path.split("/") if item][2])
             return self._result(api.delete_problem(pid))
@@ -322,16 +433,37 @@ class Handler(BaseHTTPRequestHandler):
         self._json(payload, 400 if payload.get("error") else 200)
 
 
-def serve(port: int = 8765, open_browser: bool = True) -> None:
+def serve(port: int = 8765, open_browser: bool = True, host: str = "127.0.0.1") -> None:
     import webbrowser
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    # 绑非回环地址（服务器部署）：把绑定地址、本机所有网卡 IP 与
+    # AUTOCODE_FULL_EXTRA_HOSTS 追加进 Host 白名单，否则公网访问会被 host_allowed 403。
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        if host not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(host)
+        try:
+            import socket
+
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                if ip and ip not in ALLOWED_HOSTS:
+                    ALLOWED_HOSTS.append(ip)
+        except OSError:  # noqa: BLE001 - 枚举失败不影响启动，靠 EXTRA_HOSTS 兜底
+            pass
+    for extra in str(os.environ.get("AUTOCODE_FULL_EXTRA_HOSTS") or "").split(","):
+        extra = extra.strip().lower()
+        if extra and extra not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(extra)
+    # 登录门（可选）：设了 AUTOCODE_FULL_CREDENTIALS 才启用；令牌持久化到 data 目录
+    if auth.enabled():
+        auth.bind_token_dir(Path(__file__).resolve().parents[2] / "data")
     # 端口抢到之后再启动调度线程：同时开两个实例时只有一个能真正跑任务
     try:
         api.ensure_job_scheduler()
     except Exception as exc:  # noqa: BLE001 - 调度器起不来不该挡住题库页面
         print(f"生成任务调度器启动失败（排队的任务不会自动开始）：{exc}")
-    url = f"http://127.0.0.1:{port}/"
+    url = f"http://{host}:{port}/"
     print(f"题库工作台已启动：{url}  (Ctrl+C 退出)")
     if open_browser:
         try:

@@ -77,7 +77,7 @@
   .hero h1{margin:0 0 6px;font-size:26px;letter-spacing:-.4px}
   .hero p{margin:0;color:var(--muted)}
   .field{margin-bottom:14px}
-  .field label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+  .field>label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
   .field input,.field textarea,.field select{width:100%;border:1px solid var(--border);border-radius:10px;padding:9px 11px;background:var(--surface);outline:none}
   .field textarea{resize:vertical;min-height:180px;line-height:1.6}
   .field input:focus,.field textarea:focus,.field select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -206,7 +206,7 @@
   .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:12.5px;white-space:pre-wrap;word-break:break-word}
   /* 题面：中文阅读排版（原来用 .mono 等宽 12.5px，`###` 会裸奔、行距松散） */
   .statement{font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-    font-size:16px;line-height:1.85;color:var(--text);white-space:normal;max-width:76ch}
+    font-size:16px;line-height:1.85;color:var(--text);white-space:normal}
   .statement h4{margin:22px 0 10px;font-size:17px;line-height:1.5;font-weight:700;color:var(--text);
     padding-left:10px;border-left:3px solid var(--accent)}
   .statement h4:first-child{margin-top:2px}
@@ -240,6 +240,21 @@
   .layout-page img{display:block;width:100%;height:auto;background:#fff}
   .layout-page-label{display:flex;justify-content:space-between;align-items:center;padding:7px 12px;
     border-top:1px solid var(--border);background:var(--surface-2);color:var(--muted);font-size:12px}
+  .ta-chat{max-height:420px;overflow:auto;padding:14px;background:var(--surface-2);
+    border:1px solid var(--border);border-radius:10px;display:flex;flex-direction:column;gap:12px}
+  .ta-row{display:flex}
+  .ta-row.mine{justify-content:flex-end}
+  .ta-bubble{max-width:78%;background:#FFFFFF;border:1px solid var(--border);border-radius:10px;
+    padding:10px 14px;font-size:15px;line-height:1.6;color:var(--text)}
+  .ta-row.mine .ta-bubble{background:#E8EDFB;border-color:#B9C6EC}
+  .ta-row.ta .ta-bubble{background:#FFFFFF}
+  .ta-bubble .ta-body pre.data{margin:6px 0;max-height:200px;overflow:auto}
+  .ta-bubble .ta-body ul,.ta-bubble .ta-body ol{margin:6px 0;padding-left:22px}
+  .ta-time{display:block;margin-top:4px;font-size:12px;color:#737FA1;text-align:right}
+  .ta-thinking{color:#737FA1;background:var(--surface-2)}
+  .ta-inputrow{display:flex;gap:10px;margin-top:12px}
+  .ta-inputrow input{flex:1;padding:10px 14px;border:1px solid var(--border);border-radius:8px;font-size:15px}
+  .ta-inputrow input:focus{outline:none;border-color:#334EAC}
   .layout-missing{padding:36px 24px;text-align:center;color:var(--muted);background:var(--surface-2);
     border:1px dashed var(--border-strong);border-radius:12px}
   pre.code{margin:10px 0 0;background:#0f172a;color:#e2e8f0;border-radius:12px;padding:14px 16px;overflow:auto;max-height:520px;font-size:12.5px;line-height:1.55}
@@ -507,9 +522,10 @@
         <label>整卷 PDF（LLM 切题）</label>
         <div class="row-inline">
           <input id="i-pdf-path" placeholder="C:\Users\35174\Downloads\…\CSP40-statement.pdf" style="flex:1" />
+          <label class="btn i-btn"><svg class="i i-sm"><use href="#i-upload"/></svg>选择 PDF<input id="i-pdf-pick" type="file" accept=".pdf,application/pdf" hidden /></label>
           <button class="btn" id="i-pdf-btn"><svg class="i i-sm"><use href="#i-file"/></svg>读取并切题</button>
         </div>
-        <span class="hintline">模型只标每道题的行号；题面与样例从 PDF 原文切片，模型不写正文。每次约 1 次 LLM 调用。</span>
+        <span class="hintline" id="i-pdf-hint">点「选择 PDF」直接上传（≤64MB）；也可填服务器本机的 PDF 绝对路径。模型只标每道题的行号；题面与样例从 PDF 原文切片，模型不写正文。每次约 1 次 LLM 调用。</span>
       </div>
       <div class="field" id="i-title-field"><label>题目标题</label><input id="i-title" placeholder="例如：仓库规划" /></div>
       <div class="field"><label>题面</label><textarea id="i-statement" placeholder="粘贴题面（Markdown / 纯文本）。支持 .md/.txt 文件读取。"></textarea></div>
@@ -519,7 +535,7 @@
           <label class="check"><input type="checkbox" checked data-lang="c" /> C</label>
           <label class="check"><input type="checkbox" checked data-lang="cpp" /> C++</label>
           <label class="check"><input type="checkbox" checked data-lang="python" /> Python</label>
-          <label class="btn i-btn" style="padding:7px 12px"><svg class="i i-sm"><use href="#i-upload"/></svg>读取文件<input id="i-file-pick" type="file" accept=".md,.txt,text/plain" hidden /></label>
+          <label class="btn i-btn"><svg class="i i-sm"><use href="#i-upload"/></svg>读取文件<input id="i-file-pick" type="file" accept=".md,.txt,text/plain" hidden /></label>
         </div>
         <button class="btn primary" id="i-save">保存题目</button>
       </div>
@@ -628,6 +644,7 @@ const fmt = n => Number(n||0).toLocaleString('zh-CN');
 const ROUTE = new URLSearchParams(location.search);
 const STATE = { problems:[], filter:'all', tier:'', tag:'', q:'', problem:null, tab:'statement', lang:'', revealed:0, studentCode:{}, runResult:null, diagnosis:null, adversarial:null, customInput:'', scope:'samples', model:'deepseek-flash', answerUnlocked:false, hintApproach:'', hintPid:null, hintCode:false,
   answerMethod:'', analysisMethod:'', codeMethod:'', hintUnlocked:{},
+  ta:{pid:0, messages:[], loaded:false, sending:false},
   job:null, jobDone:{}, qualityCache:{}, exportsCache:{}, merge:{name:'',cases:[],error:'',result:null,busy:false,force:false},
   batch:false, batchResult:null, singlePlaceholder:'', statementMode:'original', statementZoom:1 };
 const SOURCE_LABEL = {settings:'界面设置', env:'环境变量', file:'项目 key 文件', missing:'未配置'};
@@ -678,7 +695,9 @@ async function api(path,opts={}){
     if(!hasCT) headers['Content-Type']='application/json';
     req=Object.assign({},opts,{headers});
   }
-  const res=await fetch(path,req); if(!res.ok) throw new Error(await res.text()); return res.json();
+  const res=await fetch(path,req);
+  if(res.status===401){location.href='/login';throw new Error('未登录');}
+  if(!res.ok) throw new Error(await res.text()); return res.json();
 }
 const postJSON=(path,body)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 /* 契约接口可能尚未上线：不抛异常，返回 {ok,error,data}，用于渲染空态/错误态 */
@@ -890,11 +909,20 @@ function pdfResultHtml(r){
 }
 async function importPdf(){
   const status=$('#i-status'), box=$('#i-batch-result'), btn=$('#i-pdf-btn');
+  const pick=$('#i-pdf-pick');
+  const file=pick&&pick.files&&pick.files[0];
   const path=$('#i-pdf-path').value.trim();
-  if(!path){ status.textContent='先填 PDF 的绝对路径'; status.className='statusline bad'; return; }
-  btn.disabled=true; box.innerHTML=''; status.textContent='LLM 正在切题（约 1 次调用）…'; status.className='statusline';
+  if(!file&&!path){ status.textContent='先点「选择 PDF」选一个文件，或填 PDF 的绝对路径'; status.className='statusline bad'; return; }
+  btn.disabled=true; box.innerHTML=''; status.textContent=file?'正在上传 PDF 并切题（约 1 次 LLM 调用）…':'LLM 正在切题（约 1 次调用）…'; status.className='statusline';
   try{
-    const r=await postJSON('/api/import/pdf',{path});
+    let r;
+    if(file){
+      const resp=await fetch('/api/import/pdf/upload?name='+encodeURIComponent(file.name),{method:'POST',headers:{'Content-Type':'application/pdf'},body:file});
+      r=await resp.json().catch(()=>({error:'HTTP '+resp.status}));
+      if(r.error) throw new Error(r.error);
+    }else{
+      r=await postJSON('/api/import/pdf',{path});
+    }
     box.innerHTML=pdfResultHtml(r);
     const ok=(r.imported||[]).length, skip=(r.skipped||[]).length;
     const figs=Number(r.figures_total)||0, pages=Number(r.page_images)||0;
@@ -907,6 +935,7 @@ async function importPdf(){
   }finally{ btn.disabled=false; }
 }
 $('#i-pdf-btn').onclick=importPdf;
+$('#i-pdf-pick').onchange=e=>{const f=e.target.files[0]; if(!f) return; $('#i-pdf-hint').textContent='已选择：'+f.name+'（'+fmtBytes(f.size)+'）· 点「读取并切题」上传';};
 function batchResultHtml(r){
   const imported=r.imported||[], failed=r.failed||[];
   if(!imported.length&&!failed.length) return '<div class="batch-list"><div class="batch-item bad">接口未返回清单（POST /api/import/batch 可能尚未接入）</div></div>';
@@ -1044,6 +1073,80 @@ function diagnosisHtml(){
     <div style="margin-top:12px"><button class="btn" id="p-show-answer">我改不出来，看正确解法</button></div>
   </div></div>`;
 }
+/* ── 助教问答（2026-12-09）────────────────────────────────────────────── */
+function taBubble(m){
+  const mine=m.role==='user';
+  const time=m.created_at?`<span class="ta-time">${esc(String(m.created_at).replace('T',' ').slice(5,16))}</span>`:'';
+  return `<div class="ta-row ${mine?'mine':'ta'}">
+    <div class="ta-bubble"><div class="ta-body">${renderStatement(esc(String(m.content||'')), [])}</div>${time}</div>
+  </div>`;
+}
+function taView(p){
+  const st=STATE.ta;
+  const list=st.messages.map(taBubble).join('')
+    || (st.loaded?'<div class="empty">还没有提问——关于这道题的任何疑问都可以问：题意、思路、报错、为什么没过某个测试点…</div>'
+                 :'<div class="empty">正在加载对话记录…</div>');
+  return `<div class="sec"><h4>问助教</h4>
+    <div class="hintline" style="margin:-2px 0 10px">与本题相关的疑问随时问：先给思路、不给代码；报错请贴原文，诊断更准。对话按题目保存，换题自动切换。</div>
+    <div class="ta-chat" id="ta-list">${list}</div>
+    <div class="ta-inputrow">
+      <input id="ta-input" placeholder="输入你的问题，Enter 发送…" autocomplete="off" />
+      <button class="btn primary i-btn" id="ta-send"><svg class="i i-sm"><use href="#i-sparkles"/></svg>发送</button>
+      <button class="btn i-btn" id="ta-clear" title="清空本题的问答记录"><svg class="i i-sm"><use href="#i-refresh"/></svg>清空</button>
+    </div>
+    <div class="hintline" id="ta-status"></div>
+  </div>`;
+}
+async function taLoad(p){
+  const st=STATE.ta;
+  if(st.loaded && st.pid===p.id){ return; }
+  st.pid=p.id; st.loaded=false; st.messages=[];
+  try{
+    const r=await api(`/api/problems/${p.id}/ta-history`);
+    st.messages=Array.isArray(r.messages)?r.messages:[];
+    st.loaded=true; st.pid=p.id;
+    if(STATE.tab==='ta' && STATE.problem && STATE.problem.id===p.id) renderDetail(p);
+  }catch(e){ st.loaded=true; }
+}
+async function taSend(p){
+  const input=$('#ta-input'); const status=$('#ta-status');
+  const q=(input.value||'').trim();
+  if(!q){ status.textContent='先输入问题'; return; }
+  const st=STATE.ta;
+  if(st.sending) return;
+  st.sending=true;
+  st.messages.push({role:'user', content:q, created_at:''});
+  input.value='';
+  $('#ta-list').innerHTML=st.messages.map(taBubble).join('<div class="ta-row"><div class="ta-bubble ta-thinking">助教思考中…</div></div>');
+  taScroll();
+  try{
+    const r=await postJSON(`/api/problems/${p.id}/ta-ask`, {question:q});
+    st.messages.pop();
+    if(r.error){ st.messages.push({role:'user', content:q, created_at:''}); status.textContent=r.error; }
+    else{
+      st.messages.push({role:'ta', content:r.answer||'', created_at:new Date().toISOString()});
+      status.textContent='';
+    }
+  }catch(e){ st.messages.pop(); st.messages.push({role:'user', content:q, created_at:''}); status.textContent='发送失败：'+e.message; }
+  st.sending=false;
+  if(STATE.tab==='ta'){ $('#ta-list').innerHTML=st.messages.map(taBubble).join(''); taScroll(); }
+}
+function taScroll(){ const box=$('#ta-list'); if(box) box.scrollTop=box.scrollHeight; }
+async function taClear(p){
+  const st=STATE.ta;
+  if(!st.messages.length) return;
+  if(!window.confirm('清空本题的问答记录？')) return;
+  try{ await postJSON(`/api/problems/${p.id}/ta-clear`, {}); }catch(e){ /* 记录已在服务端尽力清 */ }
+  st.messages=[]; st.loaded=false;
+  renderDetail(p);
+}
+function bindTa(p){
+  taLoad(p);
+  const input=$('#ta-input');
+  if(input) input.onkeydown=(e)=>{ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); taSend(p); } };
+  const send=$('#ta-send'); if(send) send.onclick=()=>taSend(p);
+  const clear=$('#ta-clear'); if(clear) clear.onclick=()=>taClear(p);
+}
 function practiceView(p){
   const langs=['cpp','c','python'];
   const langTabs=langs.map(l=>`<button class="langtab ${STATE.lang===l?'active':''}" data-plang="${l}">${LANG_LABEL[l]}</button>`).join('');
@@ -1162,10 +1265,14 @@ function watchGeneration(p){
 }
 function renderDetail(p){
   const langs=[...new Set(p.solutions.map(s=>s.lang))];
-  if(!STATE.lang||!langs.includes(STATE.lang)) STATE.lang=langs.includes('python')?'python':(langs[0]||'');
+  /* 校验页固定提供 cpp/c/python；draft 题（还没有参考解）langs 为空，
+     兜底不能落成空串——否则运行时 lang:'' 会被服务端拒「不支持的语言」。
+     用 PRACTICE_LANGS 判有效性，避免重渲染把用户已选语言重置回参考解语言。 */
+  const PRACTICE_LANGS=['cpp','c','python'];
+  if(!STATE.lang||!PRACTICE_LANGS.includes(STATE.lang)) STATE.lang=langs.includes('python')?'python':(langs[0]||'cpp');
   const groups=methodGroups(p);
-  const TAB_ICON={statement:'file',data:'database',answer:'check-circle',analysis:'bulb',hints:'help',code:'notes',practice:'flask'};
-  const tabs=[['statement','题目'],['data','数据'],['answer','答案'],['analysis','解析'],['hints','提示'],['code','代码解析'],['practice','校验']];
+  const TAB_ICON={statement:'file',data:'database',answer:'check-circle',analysis:'bulb',hints:'help',code:'notes',practice:'flask',ta:'sparkles'};
+  const tabs=[['statement','题目'],['data','数据'],['answer','答案'],['analysis','解析'],['hints','提示'],['code','代码解析'],['ta','助教'],['practice','校验']];
   $('#view-detail').innerHTML=`
     <a class="back" href="?view=library"><svg class="i i-sm"><use href="#i-arrow-left"/></svg>返回题库</a>
     <div class="detail-head">
@@ -1176,7 +1283,7 @@ function renderDetail(p){
       <div class="row-inline">
         ${p.status!=='prepared'?`<button class="btn primary i-btn" id="gen-btn"><svg class="i i-sm"><use href="#i-sparkles"/></svg>开始生成</button>`:''}
         <button class="btn i-btn" id="export-btn"><svg class="i i-sm"><use href="#i-download"/></svg>导出题目包</button>
-        <button class="copy i-btn" id="copy-stmt"><svg class="i i-sm"><use href="#i-copy"/></svg>复制题面</button>
+        <button class="btn i-btn" id="copy-stmt" style="color:var(--muted)"><svg class="i i-sm"><use href="#i-copy"/></svg>复制题面</button>
         <button class="btn i-btn" id="del-btn" style="color:var(--red)" title="删除整题（参考解/数据/提示/练习记录一并删除，不可恢复）"><svg class="i i-sm"><use href="#i-x"/></svg>删除</button>
       </div>
     </div>
@@ -1231,6 +1338,7 @@ function renderDetail(p){
   bindDetail(p);
   bindStatementView(p);
   if(STATE.tab==='practice') bindPractice(p);
+  if(STATE.tab==='ta') bindTa(p);
   if(STATE.tab==='data') loadDataTab(p);
   // 从题库点「待核对题面」直接跳到补全面板（hash 在动态渲染后才有目标节点）
   if(location.hash==='#repair-panel'){
@@ -1401,6 +1509,7 @@ function bindStatementView(p){
   });
 }
 function detailBody(p,groups,langs){
+  if(STATE.tab==='ta'){ return taView(p); }
   if(STATE.tab==='practice'){ return practiceView(p); }
   if(STATE.tab==='statement'){
     return statementView(p)

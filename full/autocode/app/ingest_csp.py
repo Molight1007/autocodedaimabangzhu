@@ -50,7 +50,6 @@ _MD_HEAD_RE = re.compile(r"^\s*#{1,6}\s")
 # 任意【...】小节标题（题目描述/输入格式/样例解释/子任务……）；`#` 可有可无（实测两种都有）
 _SECTION_HEAD_RE = re.compile(r"^\s*#{0,6}\s*【[^】]*】\s*$")
 #: 样例小节标签：整行只是"标签"，数据在后续行，或紧跟在冒号/括号之后。
-#:
 #: 只认 CSP 的 `【样例输入】` 是不够的：实测同一道题换个来源就成了
 #: `样例输入：`（洛谷/PTA）、`示例 1 输入：`（牛客）、`Sample Input`（英文题面），
 #: 一律解析出 0 组样例。而样例是后面"标程锚定"的唯一依据，解析不到就等于
@@ -152,6 +151,8 @@ class ProblemSection:
     figures: List[Dict[str, Any]] = field(default_factory=list)
     #: PDF 原版页面切片。`None` 表示本次导入不处理；空列表表示明确清空旧切片。
     layouts: Optional[List[Dict[str, Any]]] = None
+    #: 样例行号剥离后的旧行号→新行号映射（1 基，只含位移行；插图 after_line 靠它重定位）；空 = 没剥。
+    line_map: Dict[int, int] = field(default_factory=dict)
 
     @property
     def statement_md(self) -> str:

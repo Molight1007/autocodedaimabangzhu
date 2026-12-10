@@ -54,6 +54,9 @@ def dispatch(path: str, payload: Dict[str, Any], method: str = "GET") -> Any:
         return api.settings_view()
     if path == "/api/settings/test":
         return api.test_connection()
+    if path == "/api/login":
+        # 登录门只在服务器部署（设了凭证环境变量）时生效；桌面桥无 HTTP 层，恒成功
+        return {"ok": True}
     if path == "/api/import":
         return api.import_problem(payload)
     if path == "/api/import/pdf":
@@ -109,6 +112,12 @@ def _dispatch_problem(path: str, payload: Dict[str, Any], verb: str) -> Any:
         return api.merge_cases({**payload, "problem_id": problem_id})
     if verb == "POST" and sub == "delete":
         return api.delete_problem(problem_id)
+    if verb == "POST" and sub == "ta-ask":
+        return api.ta_ask({**payload, "problem_id": problem_id})
+    if verb == "POST" and sub == "ta-clear":
+        return api.ta_clear({**payload, "problem_id": problem_id})
+    if sub == "ta-history":
+        return api.ta_history(problem_id)
     if sub == "quality":
         return api.problem_quality(problem_id)
     if sub == "exports":
