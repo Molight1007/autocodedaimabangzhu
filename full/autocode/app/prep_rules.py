@@ -63,7 +63,7 @@ def available_langs() -> List[str]:
     from ..engine.runner import compiler_report
 
     report = compiler_report()
-    return [name for name in ("python", "cpp", "c") if report.get(name)]
+    return [name for name in ("python", "cpp", "c", "java") if report.get(name)]
 
 
 def normalize_spec(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
@@ -130,7 +130,7 @@ def normalize_spec(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     limits: Dict[str, int] = {}
     raw_limits = raw.get("time_limit_ms") or {}
     if isinstance(raw_limits, dict):
-        for key in ("c", "cpp", "python"):
+        for key in ("c", "cpp", "python", "java"):
             value = raw_limits.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
                 limits[key] = int(value)
@@ -190,11 +190,17 @@ def agree(values: Dict[str, Optional[str]], checker: str, eps: float) -> Dict[st
 
 
 def peer_consistent(key: str, result: Any, outputs: Dict[str, Dict[str, str]]) -> bool:
-    """该产物是否与对拍基准一致：自身是基准则看是否所有候选都对齐它。"""
+    """该产物是否「自己跑出了答案」。
+
+    主解是**对拍基准**：只要它自己算出了全部用例的输出就合格。候选解与基准不一致
+    是候选解的问题，反过来降级基准会让 `save_references` 把主解删掉——真实事故：
+    增强链跑完 `reference_solutions` 里没有 python/reference，artifacts 报
+    「没有已验证的参考解」，连跑三次都卡在这里。
+    """
     if result is None or key not in outputs:
         return False
     if key == "python/reference":
-        return bool(outputs) and not result.disagreements and result.missing_cases == 0
+        return bool(outputs.get(key))
     return not any(item.get("candidate") == key for item in result.disagreements)
 
 

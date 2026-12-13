@@ -669,15 +669,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_delete.add_argument("--yes", action="store_true", help="确认删除（不加则只打印预览）")
     p_delete.set_defaults(func=cmd_delete)
 
+    from .cli_repair import add_sample_fix_parser
+
+    add_sample_fix_parser(sub)
+
     p_spec_set = sub.add_parser("spec-set", help="人工注入 spec JSON（过归一化+样例回放门）")
     p_spec_set.add_argument("--problem-id", type=int, required=True)
     p_spec_set.add_argument("--file", required=True, help="spec JSON 文件路径（允许 ```json 围栏）")
     p_spec_set.set_defaults(func=cmd_spec_set)
 
+    # 人工补参考解：参数与执行都在 cli_solution（R4 行数门禁）
+    from .cli_solution import add_parser as _add_solution_parser
+
+    _add_solution_parser(sub)
     p_adv = sub.add_parser("adversarial", help="针对学生错解生成对抗性测试数据（入库 adversarial 层）")
     p_adv.add_argument("--problem-id", type=int, required=True)
     p_adv.add_argument("--code-file", required=True, help="学生错解代码文件路径")
-    p_adv.add_argument("--lang", default="python", choices=["c", "cpp", "python"])
+    p_adv.add_argument("--lang", default="python", choices=["c", "cpp", "python", "java"])
     p_adv.add_argument("--count", type=int, default=8, help="最多生成几条（默认 8）")
     p_adv.add_argument("--no-llm", action="store_true", help="只用本地变异，不调模型")
     p_adv.set_defaults(func=cmd_adversarial)
@@ -689,7 +697,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_enrich.set_defaults(func=cmd_enrich)
 
     p_lang = sub.add_parser("add-lang", help="补生成某语言答案")
-    p_lang.add_argument("--lang", required=True, choices=["c", "cpp", "python"])
+    p_lang.add_argument("--lang", required=True, choices=["c", "cpp", "python", "java"])
     p_lang.add_argument("--problem-id", type=int, action="append")
     p_lang.add_argument("--all", action="store_true")
     p_lang.add_argument("--budget", type=int, default=8)

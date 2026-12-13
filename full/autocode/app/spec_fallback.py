@@ -56,9 +56,13 @@ def parser_fallback(
             json_mode=False,
         )
         code = judge.extract_code(result.content, "python")
-        if not code:
-            last_error = "未产出 python 代码块"
-            feedback = "\n\n上一次没有输出 python 代码块，请只输出一个完整代码块。"
+        issue = judge.code_integrity_issue(code, "python")
+        if issue:
+            last_error = f"parser.py 不是完整文件：{issue}"
+            feedback = (
+                "\n\n上一次只交了不完整的代码：" + issue
+                + "\n请重出从第一行 import 到最后一行的完整 parser.py，不要片段。"
+            )
             continue
         spec = dict(base_spec)
         spec["input_parser_code"] = code

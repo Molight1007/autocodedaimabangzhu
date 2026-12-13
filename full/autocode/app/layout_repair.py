@@ -139,8 +139,32 @@ PROSE_MARKERS = (
 )
 
 
-def sanitize_sample(input_text: str, output_text: str) -> Tuple[str, str, List[str]]:
-    """清洗一组样例，返回 (input, output, notes)。"""
+def declares_multiline_output(lines: Sequence[str]) -> bool:
+    """题面「输出格式」是否声明了多行输出。
+
+    这决定「输出框首行是不是行号」：题面说「输出共两行」时，首行的 `1` 是答案，
+    剥掉就等于删掉一个正确答案（题 14 相似度计算就这样被误伤过）。
+    """
+    text = "\n".join(lines)
+    match = re.search(r"【输出格式】(.*?)(?=【|$)", text, re.S)
+    segment = match.group(1) if match else ""
+    if not segment:
+        return False
+    return bool(
+        re.search(r"共\s*[一两二三四五六七八九十\d]+\s*行", segment)
+        or re.search(r"每行|若干行|多行", segment)
+        or re.search(r"输出\s*[两二三四五六七八九\d]+\s*行", segment)
+    )
+
+
+def sanitize_sample(
+    input_text: str, output_text: str, *, multiline_output: bool = False
+) -> Tuple[str, str, List[str]]:
+    """清洗一组样例，返回 (input, output, notes)。
+
+    `multiline_output`：题面声明了多行输出时为真——此时输出框首行是答案而不是行号，
+    不能按"两行且首行是 1"去剥。
+    """
     notes: List[str] = []
     inp = normalize_chars(str(input_text or ""))
     out = normalize_chars(str(output_text or ""))
@@ -152,15 +176,35 @@ def sanitize_sample(input_text: str, output_text: str) -> Tuple[str, str, List[s
 
     in_lines = drop_page_artifacts(inp.splitlines())
     out_lines = drop_page_artifacts(out.splitlines())
+    # 首行先记下来：剥行号/序号只能靠"两侧互相作证"，单看一块无法区分
+    # "行号 1"与"真数据 1"。
+    in_head = in_lines[0].strip() if in_lines else ""
+    out_head = out_lines[0].strip() if out_lines else ""
     in_lines, stripped_in = strip_number_column(in_lines)
     out_lines, stripped_out = strip_number_column(out_lines)
-    # 输出块通常很短（1~2 行），单看它无法区分"行号 1"和"数据 1"；
-    # 用输入块已确认带行号作为联动证据，再剥输出的首行行号。
-    # 输出只有 1 行内容时，行号 1 无法靠交替模式识别；按"首行 1 + 恰两行"处理
-    if not stripped_out and len(out_lines) == 2 and out_lines[0] == "1":
+    # 顺序有讲究：先做"两侧互证"，再落到"单侧输出行号"的兜底。反过来会把输出先剥掉，
+    # 让互证的证据消失（C 形阵就是这样：先剥输出首行，输入侧的 1 就没人作证了）。
+    #
+    # 证据 1：两块首行是同一个数字——PDF 把「样例1 输入」的序号抽成独立一行 "1"，
+    # 输入输出两侧都带着它（真实事故：C 形阵输入变成 "1\n0 2"，程序读到的第一个
+    # token 是序号而不是 op，任何正确的解都过不了样例）。两侧一起剥；只剥一侧会造成
+    # "输入多一行"，比不剥更糟。
+    # 值只认 "1"：行号列的第一行必然是 1。放宽到"任意相同数字"会误伤真实数据——
+    # 题 3 模板展开的 n=5 与第一个答案 5 恰好相同，被当成序号剥掉就少一条指令。
+    if (not multiline_output and not stripped_in and not stripped_out
+            and len(in_lines) >= 2 and len(out_lines) >= 2
+            and in_head == out_head == "1"):
+        in_lines, out_lines = in_lines[1:], out_lines[1:]
+        stripped_in = stripped_out = True
+        notes.append("leading_index_stripped")
+    # 证据 2：输入块已确认带行号列（交替/前缀形态），输出块首行是同一个行号 → 一起剥。
+    elif (stripped_in or hit) and not stripped_out and len(out_lines) >= 2 and out_head == in_head:
         out_lines = out_lines[1:]
         stripped_out = True
-    if (stripped_in or hit) and out_lines and out_lines[0] == "1" and len(out_lines) >= 2:
+    # 证据 3：题面声明"输出一行"，而输出框恰好两行且首行是 1 → 首行是行号。
+    # 题 14 反例：题面写"输出共两行"（multiline_output=True），首行 1 是答案，不剥。
+    elif (not multiline_output and not stripped_out and len(out_lines) == 2
+          and out_lines[0] == "1"):
         out_lines = out_lines[1:]
         stripped_out = True
     if stripped_in or stripped_out:

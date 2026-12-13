@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from ..store.db import Database
 from .prep_models import STATUS_FAILED, RefArtifact, utc_now
@@ -382,8 +382,8 @@ class PrepStore:
         self.db.execute(
             "INSERT INTO llm_calls(problem_id, stage, attempt, ok, error_kind, "
             "prompt_tokens, completion_tokens, reasoning_tokens, cache_hit_tokens, "
-            "total_tokens, elapsed_ms, tag, prompt_hash, created_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "total_tokens, elapsed_ms, tag, prompt_hash, model, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 info.get("problem_id"),
                 str(info.get("stage") or ""),
@@ -398,6 +398,7 @@ class PrepStore:
                 float(info.get("elapsed_ms") or 0.0),
                 str(info.get("tag") or ""),
                 str(info.get("prompt_hash") or ""),
+                str(info.get("model") or ""),
                 utc_now(),
             ),
         )
@@ -414,6 +415,119 @@ class PrepStore:
                 " error_text, output_ref) VALUES(?, ?, 1, ?, ?, ?, ?)",
                 (problem_id, stage, now, now, error or "", detail[:2000]),
             )
+
+    # ── 阶段产物账本（断点续跑）─────────────────────────────────────────────
+    # 精简版 schema 可能没有这张表；缺表时全部退化成「不缓存」，行为与旧版一致，
+    # 绝不因为一张新表把精简版启动搞挂。
+    def _stages_supported(self) -> bool:
+        return self.table_exists("prep_stage_artifacts")
+
+    def load_stage(self, problem_id: int, stage: str) -> Dict[str, Any] | None:
+        if not self._stages_supported():
+            return None
+        row = self.db.query_one(
+            "SELECT stage, source_hash, status, detail, error_text, updated_at"
+            " FROM prep_stage_artifacts WHERE problem_id=? AND stage=?",
+            (int(problem_id), str(stage)),
+        )
+        return dict(row) if row is not None else None
+
+    def stage_is_fresh(self, problem_id: int, stage: str, source_hash: str) -> bool:
+        row = self.load_stage(problem_id, stage)
+        return bool(
+            row
+            and str(row["status"]) == "ok"
+            and str(row["source_hash"]) == str(source_hash)
+        )
+
+    def save_stage(
+        self, problem_id: int, stage: str, *, source_hash: str, status: str,
+        detail: str = "", error: str = "",
+    ) -> None:
+        """一步一存。失败也存（status='failed'），UI 才能显示「卡在哪一步」。"""
+        if not self._stages_supported():
+            return
+        now = utc_now()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO prep_stage_artifacts(problem_id, stage, source_hash, status,"
+                " detail, error_text, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(problem_id, stage) DO UPDATE SET"
+                "  source_hash=excluded.source_hash, status=excluded.status,"
+                "  detail=excluded.detail, error_text=excluded.error_text,"
+                "  updated_at=excluded.updated_at",
+                (
+                    int(problem_id), str(stage), str(source_hash), str(status),
+                    str(detail)[:2000], str(error)[:4000], now, now,
+                ),
+            )
+
+    def stage_summary(self, problem_id: int) -> List[Dict[str, Any]]:
+        if not self._stages_supported():
+            return []
+        return [
+            dict(row) for row in self.db.query_all(
+                "SELECT stage, status, source_hash, detail, error_text, updated_at"
+                " FROM prep_stage_artifacts WHERE problem_id=? ORDER BY stage",
+                (int(problem_id),),
+            )
+        ]
+
+    # ── 已有产物读取（复用时不再调 LLM）─────────────────────────────────────
+    def load_generator(self, problem_id: int) -> str:
+        """只复用 verified=1 的生成器；未验证的旧代码不能直接拿来造数据。"""
+        row = self.db.query_one(
+            "SELECT code, verified FROM generators WHERE problem_id=? AND lang='python'",
+            (int(problem_id),),
+        )
+        if row is None or int(row["verified"] or 0) != 1:
+            return ""
+        return str(row["code"] or "")
+
+    def load_references(self, problem_id: int) -> Dict[str, Any]:
+        """还原**主链口径**的参考解，供 datasets 断点续跑复用：只取一份已验证主解。
+
+        增强链补出的 cpp / brute / alt 属于教学材料，与主解分歧时不能参与投票算
+        期望输出。真实事故：把它们全部复用后，9 条数据被判「无一致期望输出」丢弃，
+        重跑反而比首跑更差，补量又拿 3 份解反复跑 oracle 拖到超时。
+        """
+        rows = [dict(r) for r in self.db.query_all(
+            "SELECT * FROM reference_solutions WHERE problem_id=?", (int(problem_id),)
+        )]
+        verified = [r for r in rows if int(r.get("verified") or 0) == 1]
+
+        def pick(pred: Any) -> Optional[Dict[str, Any]]:
+            return next((r for r in verified if pred(r)), None)
+
+        row = (
+            pick(lambda r: r.get("lang") == "python" and r.get("role") == "reference"
+                 and int(r.get("is_primary") or 0) == 1)
+            or pick(lambda r: r.get("lang") == "python" and r.get("role") == "reference")
+            or pick(lambda r: r.get("role") == "reference")
+            or (verified[0] if verified else None)
+        )
+        if not row:
+            return {}
+        lang, role = str(row.get("lang") or ""), str(row.get("role") or "")
+        if not lang or not role:
+            return {}
+        return {f"{lang}/{role}": RefArtifact(
+            lang=lang,
+            role=role,
+            code=str(row.get("code") or ""),
+            verified=int(row.get("verified") or 0),
+            verification_level=str(row.get("verification_level") or "reference_only"),
+            approach=str(row.get("approach") or ""),
+            complexity=str(row.get("complexity") or ""),
+            is_primary=int(row.get("is_primary") or 0),
+        )}
+
+    def layer_counts(self, problem_id: int) -> Dict[str, int]:
+        rows = self.db.query_all(
+            "SELECT layer, COUNT(*) AS c FROM test_cases WHERE problem_id=? GROUP BY layer",
+            (int(problem_id),),
+        )
+        return {str(row["layer"]): int(row["c"]) for row in rows}
 
     # ── tags（注入打标 / 批跑标记）────────────────────────────────────────────
     def load_tags(self, problem_id: int) -> Dict[str, Any]:

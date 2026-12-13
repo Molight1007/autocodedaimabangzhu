@@ -1,8 +1,16 @@
-"""可选登录门（服务器部署用，2026-12-09）。
+"""可选登录门（服务器部署用，2026-12-09；2026-12-12 加角色）。
 
-设环境变量 ``AUTOCODE_FULL_CREDENTIALS=user:pass``（多组用逗号分隔）即启用：
+设环境变量 ``AUTOCODE_FULL_CREDENTIALS=user:pass[:role],...`` 即启用：
 除 ``/login`` 与 ``/api/login`` 外，所有页面与接口都要先登录（会话 cookie
 ``acf_session``）。不设则完全不启用——本机使用零影响，测试也不用绕。
+
+角色：
+- ``admin``（缺省）—— 可新建题库、可增删永久库的题；
+- ``user`` —— 只能在默认题库加题，不能建库、不能动永久库。
+
+cookie 形如 ``user|签名``，签名 = HMAC(会话令牌, 用户名) 前 32 位。服务端据此
+还原「谁在操作、什么角色」，不再是一个所有人共用的匿名令牌。旧 cookie（纯令牌）
+仍然认，视为管理员，避免升级把已登录用户踢下线。
 
 会话令牌持久化在 ``data/auth_token``（首次启动生成、权限 600），重启不失效。
 登录校验用 ``hmac.compare_digest``，用户名不存在也跑一次等长比较，避免计时侧信道。
@@ -10,26 +18,36 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
 import secrets
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 COOKIE_NAME = "acf_session"
+ROLE_ADMIN = "admin"
+ROLE_USER = "user"
+_SEP = "|"
 _TOKEN_FILE: Optional[Path] = None
 _token_cache: Optional[str] = None
 
 
-def _credentials() -> Dict[str, str]:
+def _credentials() -> Dict[str, Tuple[str, str]]:
+    """凭据表：用户名 → (密码, 角色)。第三段不写或写错一律按管理员。"""
     raw = os.environ.get("AUTOCODE_FULL_CREDENTIALS", "")
-    out: Dict[str, str] = {}
+    out: Dict[str, Tuple[str, str]] = {}
     for part in raw.split(","):
         part = part.strip()
-        if ":" in part:
-            user, _, pwd = part.partition(":")
-            if user and pwd:
-                out[user] = pwd
+        if not part:
+            continue
+        fields = part.split(":")
+        if len(fields) < 2:
+            continue
+        user, pwd = fields[0].strip(), fields[1]
+        role = fields[2].strip().lower() if len(fields) > 2 else ROLE_ADMIN
+        if user and pwd:
+            out[user] = (pwd, role if role in (ROLE_ADMIN, ROLE_USER) else ROLE_ADMIN)
     return out
 
 
@@ -57,29 +75,71 @@ def token_value() -> str:
             _TOKEN_FILE.write_text(_token_cache, encoding="utf-8")
             try:
                 os.chmod(_TOKEN_FILE, 0o600)
-            except OSError:  # noqa: BLE001 - Windows/特殊文件系统可能不支持
+            except OSError:  # noqa: BLE001 - Windows/特殊文件系统不支持
                 pass
     return _token_cache
 
 
+def _sign(user: str) -> str:
+    return hmac.new(
+        token_value().encode("utf-8"), user.encode("utf-8"), hashlib.sha256
+    ).hexdigest()[:32]
+
+
+def issue(user: str) -> str:
+    """登录成功后写进 cookie 的值：用户名 + 签名。"""
+    return f"{user}{_SEP}{_sign(user)}"
+
+
+def _cookies(handler) -> list:
+    return [part.strip() for part in str(handler.headers.get("Cookie") or "").split(";")]
+
+
+def identity(handler) -> Tuple[str, str]:
+    """当前请求的身份：返回 (用户名, 角色)。
+
+    未启用鉴权（本机单机使用）时视为管理员，行为与升级前完全一致。
+    旧版 cookie（纯令牌、不含分隔符）也认，按管理员处理。
+    """
+    if not enabled():
+        return ("", ROLE_ADMIN)
+    for part in _cookies(handler):
+        name, _, value = part.partition("=")
+        if name != COOKIE_NAME or not value:
+            continue
+        if _SEP in value:
+            user, _, signature = value.rpartition(_SEP)
+            if user and hmac.compare_digest(signature, _sign(user)):
+                return (user, _credentials().get(user, ("", ROLE_ADMIN))[1])
+            continue
+        # 旧 cookie：纯令牌，视为管理员
+        if hmac.compare_digest(value, token_value()):
+            return ("", ROLE_ADMIN)
+    return ("", "")
+
+
 def cookie_ok(handler) -> bool:
-    """Cookie 里的会话令牌与服务端一致才算登录；未启用时恒 True。"""
+    """是否已登录；未启用时恒 True。"""
     if not enabled():
         return True
-    for part in str(handler.headers.get("Cookie") or "").split(";"):
-        name, _, value = part.strip().partition("=")
-        if name == COOKIE_NAME and value and hmac.compare_digest(value, token_value()):
-            return True
-    return False
+    return bool(identity(handler)[1])
+
+
+def role_of(handler) -> str:
+    return identity(handler)[1]
+
+
+def is_admin(handler) -> bool:
+    return role_of(handler) == ROLE_ADMIN
 
 
 def verify(user: str, password: str) -> bool:
-    expected = _credentials().get(user)
-    if not expected:
+    entry = _credentials().get(user)
+    if not entry:
         # 用户名不存在也做一次空比较，抹平"账号是否存在"的计时差
         hmac.compare_digest(password.encode("utf-8"), b"")
         return False
-    return hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8"))
+    return hmac.compare_digest(password.encode("utf-8"), entry[0].encode("utf-8"))
 
 
 def login_page() -> str:

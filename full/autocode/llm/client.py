@@ -1,26 +1,10 @@
-"""DeepSeek 客户端（urllib 直连，不引 SDK）。
+"""DeepSeek 客户端（urllib 直连，零额外依赖）。
 
-为什么不用官方 SDK：本项目只依赖 stdlib（设计 R1 的"零额外依赖"口径），
-一次 chat 就是一次 JSON POST，引 SDK 只会多一层版本漂移风险。
-
-凭据读取顺序（都不落库、不进仓库）：
-1. 环境变量 `DEEPSEEK_API_KEY`（首选）
-2. 环境变量为空或**服务端返回 401** 时，回退读 `File/key.txt`（`File/key.txt` 已被 .gitignore 忽略）
-日志/异常里只允许出现 `key=****后4位`，禁止全量输出。
-
-其他配置：`DEEPSEEK_API_BASE`（默认官方）、`DEEPSEEK_MODEL`（默认 deepseek-flash）。
-
-实测坑（已内建处理）：
-- **推理模型**（如 `deepseek-flash`）：`max_tokens` 太小会被 reasoning 吃光，
-  `content` 返回空串。默认下限 4096（可用 `respect_max_tokens` 跳过）；空 content
-  视为失败、关 thinking 后重试，`reasoning_tokens` 单独记账（不混进 completion）。
-- **JSON 输出**：先试 `response_format={"type":"json_object"}`；若服务端 400 不支持，
-  自动退回"围栏提取 + 括号配平截取"，并在本次进程内记住该能力，避免反复 400。
-
-可靠性口径：
-- 网络错误 / HTTP 429 / 5xx / JSON 解析失败 / 空 content → 指数退避重试（1s,2s,4s），
-  总尝试次数 = 1 + `max_retries`（默认 3 次重试）。
-- 4xx（除 429）= 请求本身有问题，**不重试**（避免烧钱），401 允许一次换 key 重试。
+凭据：`DEEPSEEK_API_KEY` 优先，401 时回退 `File/key.txt`；日志只出现 `****后4位`。
+配置：`DEEPSEEK_API_BASE`（默认官方）、`DEEPSEEK_MODEL`（默认见 escalation.py）。
+坑：推理模型给太小的 max_tokens 会被 reasoning 吃光（下限 4096，空 content 关
+thinking 重试）；JSON 模式 400 不支持时退回围栏提取。429/5xx/网络错误退避重试，
+4xx 不重试（401 允许换 key 一次）。
 """
 
 from __future__ import annotations
@@ -33,6 +17,8 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+
+from .escalation import DEFAULT_MODEL, ESCALATION_MODEL, escalation_for, escalation_model  # noqa: F401
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -40,7 +26,6 @@ from .keys import project_key_file, read_key_file
 from .messages import has_image_blocks, strip_image_blocks
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
-DEFAULT_MODEL = "deepseek-flash"  # 官方当前型号；deepseek-chat / deepseek-v4-flash 为旧名
 DEFAULT_TIMEOUT_S = 180
 DEFAULT_MAX_RETRIES = 3
 BACKOFF_BASE_S = 1.0
@@ -335,13 +320,17 @@ class LlmClient:
         wall_clock_s: Optional[float] = None,
         deadline_ts: Optional[float] = None,
         expect: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
+        model: str = "",
     ) -> ChatResult:
         """发一次对话请求；`json_mode=True` 要求返回可解析 JSON 对象。
 
         5 个可选护栏参数（语义见各 helper 的 docstring）：`respect_max_tokens` /
         `on_truncate` / `wall_clock_s` / `deadline_ts` / `expect`，**默认全部保持旧行为**。
         `thinking`：`disabled`/`enabled`/`default`；`prompt_hash` 是只落库的模板版本指纹。
+        `model`：按次覆盖模型名（空 = 用配置里的主模型）。失败的题换 pro 重写走这个口子，
+        不需要改配置、也不会把日常调用都变成 pro 计费。
         """
+        use_model = str(model or self.config.model)
         if not messages:
             raise LlmConfigError("messages 不能为空")
         self.calls += 1
@@ -371,6 +360,7 @@ class LlmClient:
             payload, use_json_mode = self._payload_for(
                 attempt_messages, temperature=temperature, budget_tokens=budget_tokens,
                 thinking=thinking, thinking_budget=thinking_budget, json_mode=json_mode,
+                model=use_model,
             )
             started = time.perf_counter()
             single_timeout = timeout_s or self.config.timeout_s
@@ -382,14 +372,15 @@ class LlmClient:
                 )
             except LlmConfigError as exc:
                 self._record_attempt(stage, problem_id, attempt, tag, False, f"config:{exc.status}",
-                                     ChatUsage(), 0.0, prompt_hash)
+                                     ChatUsage(), 0.0, prompt_hash, use_model)
                 if self._handle_config_error(exc, payload=payload, json_mode=json_mode, tag=tag):
                     continue  # 已按实际发送的参数精确降级，立刻重试
                 self.failures += 1
                 raise
             except LlmError as exc:
                 self._record_attempt(stage, problem_id, attempt, tag, False,
-                                     f"http:{type(exc).__name__}", ChatUsage(), 0.0, prompt_hash)
+                                     f"http:{type(exc).__name__}", ChatUsage(), 0.0, prompt_hash,
+                                     use_model)
                 last_error = str(exc)
                 if deadline_ts is not None and time.monotonic() >= float(deadline_ts):
                     break
@@ -404,6 +395,7 @@ class LlmClient:
             truncated, schema_error = self._classify_attempt(
                 result, json_mode=json_mode, expect=expect, stage=stage, problem_id=problem_id,
                 attempt=attempt, tag=tag, elapsed_ms=elapsed_ms, prompt_hash=prompt_hash,
+                model=use_model,
             )
             if truncated:
                 last_error = f"输出被 max_tokens={budget_tokens} 截断"
@@ -461,10 +453,11 @@ class LlmClient:
     def _payload_for(
         self, attempt_messages: List[Dict[str, Any]], *, temperature: float,
         budget_tokens: int, thinking: str, thinking_budget: int, json_mode: bool,
+        model: str = "",
     ) -> Tuple[Dict[str, Any], bool]:
         """构造请求体，返回 (payload, 本次是否真的启用 json_mode)。"""
         payload: Dict[str, Any] = {
-            "model": self.config.model,
+            "model": str(model or self.config.model),
             "messages": attempt_messages,
             "temperature": temperature,
             "max_tokens": budget_tokens,
@@ -483,7 +476,7 @@ class LlmClient:
         self, result: ChatResult, *, json_mode: bool,
         expect: Optional[Callable[[Dict[str, Any]], Optional[str]]],
         stage: str, problem_id: Optional[int], attempt: int, tag: str,
-        elapsed_ms: float, prompt_hash: str,
+        elapsed_ms: float, prompt_hash: str, model: str = "",
     ) -> Tuple[bool, str]:
         """判断响应是否可用并落库记账，返回 (truncated, schema_error)。
 
@@ -510,7 +503,7 @@ class LlmClient:
                 ("empty_content" if not result.content.strip() else
                  ("schema_invalid" if schema_error else "json_invalid"))
             ),
-            result.usage, elapsed_ms, prompt_hash,
+            result.usage, elapsed_ms, prompt_hash, model,
         )
         return truncated, schema_error
 
@@ -668,8 +661,13 @@ class LlmClient:
         usage: ChatUsage,
         elapsed_ms: float,
         prompt_hash: str = "",
+        model: str = "",
     ) -> None:
-        """把单次 HTTP 尝试交给注入的 recorder（落库）；未注入则忽略。"""
+        """把单次 HTTP 尝试交给注入的 recorder（落库）；未注入则忽略。
+
+        `model` 落库：换 pro 兜底后要能从账本上看出「哪几次是 pro」，
+        否则「升级有没有生效」只能靠猜。
+        """
         if self.recorder is None:
             return
         try:
@@ -688,6 +686,7 @@ class LlmClient:
                     "elapsed_ms": float(elapsed_ms),
                     "tag": tag,
                     "prompt_hash": str(prompt_hash or ""),
+                    "model": str(model or self.config.model),
                 }
             )
         except Exception:  # noqa: BLE001 - 记账失败不能影响主流程

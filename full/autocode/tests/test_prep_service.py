@@ -545,7 +545,11 @@ class TestArtifactVersionAndRollback(PipelineTestCase):
         )
 
     def test_failed_rerun_keeps_previous_artifacts(self) -> None:
-        """成功一次后再以极小预算重跑：产物不能被清掉（失败 ≠ 毁掉已有成果）。"""
+        """成功一次后再以极小预算重跑：产物不能被清掉（失败 ≠ 毁掉已有成果）。
+
+        架构改成断点续跑后，账本有效时重跑会直接复用、根本不会失败；
+        所以这里显式清掉账本，模拟「输入变了要真重算」，验证失败时旧产物仍在。
+        """
         self.assertTrue(self.build(StubClient()).prepare(self.problem_id).ok)
         cases_before = int(
             self.db.query_scalar(
@@ -556,6 +560,9 @@ class TestArtifactVersionAndRollback(PipelineTestCase):
             self.db.query_scalar(
                 "SELECT COUNT(*) FROM hints WHERE problem_id=? AND is_active=1", (self.problem_id,)
             )
+        )
+        self.db.execute(
+            "DELETE FROM prep_stage_artifacts WHERE problem_id=?", (self.problem_id,)
         )
         report = self.build(StubClient(), max_calls=1).prepare(self.problem_id)
         self.assertFalse(report.ok)
@@ -580,6 +587,47 @@ class TestArtifactVersionAndRollback(PipelineTestCase):
             str(self.db.query_scalar("SELECT status FROM problems WHERE id=?", (self.problem_id,))),
             "failed",
         )
+
+    def test_rerun_reuses_completed_stages(self) -> None:
+        """断点续跑：输入没变时重跑 0 次 LLM 调用，且不重复写用例。"""
+        self.assertTrue(self.build(StubClient()).prepare(self.problem_id).ok)
+        before = int(
+            self.db.query_scalar(
+                "SELECT COUNT(*) FROM test_cases WHERE problem_id=?", (self.problem_id,)
+            )
+        )
+        client = StubClient()
+        report = self.build(client).prepare(self.problem_id)
+        self.assertTrue(report.ok, report.error)
+        self.assertEqual(client.calls, 0, f"重跑不该重复调 LLM，实际 {client.calls} 次")
+        self.assertEqual(
+            int(self.db.query_scalar(
+                "SELECT COUNT(*) FROM test_cases WHERE problem_id=?", (self.problem_id,)
+            )),
+            before,
+        )
+        reused = [s for s in report.stages if "复用已完成阶段" in (s.detail or "")]
+        self.assertGreaterEqual(len(reused), 5, "主链各阶段都应命中账本")
+
+    def test_teaching_failure_does_not_fail_problem(self) -> None:
+        """教学材料（提示）写不出来，只记一步失败，不把测试数据拖回 failed。"""
+        class HintsFailClient(StubClient):
+            def chat(self, messages, *, json_mode=True, tag="", **kw):
+                if tag.startswith("hints"):
+                    raise AssertionError("提示阶段故意失败")
+                return super().chat(messages, json_mode=json_mode, tag=tag, **kw)
+
+        report = self.build(HintsFailClient()).prepare(self.problem_id)
+        self.assertTrue(report.ok, report.error)
+        self.assertEqual(
+            str(self.db.query_scalar("SELECT status FROM problems WHERE id=?", (self.problem_id,))),
+            "prepared",
+        )
+        row = self.db.query_one(
+            "SELECT status FROM prep_stage_artifacts WHERE problem_id=? AND stage='hints'",
+            (self.problem_id,),
+        )
+        self.assertEqual(str(row["status"]), "failed")
 
 
 if __name__ == "__main__":
@@ -637,3 +685,38 @@ print(" ".join(str(rng.randint(-100, 100)) for _ in range(n)))
         self.assertTrue(ok, detail)
         self.assertIn("edge2", detail)
         self.assertIn("edge5", detail)
+
+
+class TestEnrichmentRefIntegrity(unittest.TestCase):
+    """真实事故回归：5 题跑完 reference_solutions 全 0，题目却是 prepared。
+
+    build_extras 曾就地修改并返回同一个 refs；run_enrichment 随后
+    `refs.clear(); refs.update(merged)` 把自己清空，紧接着的
+    save_references(空) 按「不在 keep 里就删」把主解从库里删光。
+    """
+
+    def test_build_extras_returns_independent_copy(self) -> None:
+        from unittest.mock import patch
+
+        from autocode.app import solutions
+        from autocode.app.prep_models import StageFailure
+
+        class Svc:
+            enable_llm_extras = False
+
+            def _note(self, message: str) -> None:
+                pass
+
+            def _build_solution(self, *args: Any, **kwargs: Any) -> Any:
+                raise StageFailure("references", "stub")
+
+        refs: Dict[str, Any] = {"python/reference": object()}
+        with patch.object(solutions, "compiler_report", return_value={}), patch.object(
+            solutions.code_agent, "solve", side_effect=StageFailure("references", "stub")
+        ):
+            merged = solutions.build_extras(Svc(), refs, {}, {}, [], [])
+        self.assertIsNot(merged, refs, "必须返回独立副本")
+        self.assertEqual(len(merged), 1, "主解必须还在")
+        refs.clear()
+        refs.update(merged)
+        self.assertEqual(len(refs), 1, "调用方 clear/update 后主解不能被清空")

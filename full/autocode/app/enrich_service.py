@@ -109,7 +109,7 @@ def enrich_problem(service: Any, problem: Dict[str, Any], spec: Dict[str, Any]) 
     for attempt in range(1, MAX_METHOD_ATTEMPTS + 1):
         result = service._chat(
             prompts.METHOD_ANALYSIS, base + feedback,
-            tag=f"method_analysis#{pid}", max_tokens=4096, json_mode=True,
+            tag=f"method_analysis#{pid}", max_tokens=12288, json_mode=True,
         )
         payload = result.json_obj or {}
         got = payload.get("methods") or []
@@ -144,8 +144,12 @@ def enrich_problem(service: Any, problem: Dict[str, Any], spec: Dict[str, Any]) 
         approaches.append({
             "name": method["name"],
             "idea": _keep(item.get("idea"), old.get("idea")),
+            # steps / walkthrough 是 v3 新增：解析要讲"怎么做"和"拿样例走一遍"。
+            # 旧版按白名单重建，模型写了也会被丢掉，前端永远只显示结论。
+            "steps": [str(x).strip() for x in (item.get("steps") or old.get("steps") or [])][:8],
             "correctness": _keep(item.get("correctness"), old.get("correctness")),
             "complexity": _keep(item.get("complexity"), old.get("complexity")) or method["complexity"],
+            "walkthrough": _keep(item.get("walkthrough"), old.get("walkthrough")),
             "pitfalls": [str(x) for x in (item.get("pitfalls") or old.get("pitfalls") or [])][:3],
         })
 

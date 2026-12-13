@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from ..llm.client import escalation_for
 from ..prompts import loader as prompts
 from . import judge
 from .prep_models import RefArtifact, StageFailure, STAGE_REFERENCES
@@ -62,11 +63,13 @@ def solve(
     lang: str = "python",
     max_steps: int = MAX_STEPS,
     hint: str = "",
+    model: str = "",
 ) -> RefArtifact:
     """让模型在预算内自由试跑，最终返回通过全部样例的解。
 
     `hint` 用于"这一份必须是某种思路"的场景（暴力解、备选解）：盲写失败后
     同样交给能试跑的模式，避免整道题因为某一种角色写不出来而卡住。
+    `model` 非空则全程用该模型：盲写阶段已经证明主模型写不出来，试跑阶段直接换强模型。
     """
     cases = [
         {"id": f"sample{i}", "input": s.get("input", ""), "expected": s.get("output", "")}
@@ -89,10 +92,15 @@ def solve(
     base += "\n\n请按交互协议行动：先用 run 试跑，确认后再 final。"
     transcript = ""
     last_error = ""
+    # 未指定时按步数自动升级：前一半步数用主模型，剩下换 pro（pro 更慢更贵，
+    # 只在主模型已经绕不出来时才值得）。
+    auto_model = escalation_for(getattr(service, "client", None))
+    switch_at = max(2, max_steps // 2 + 1)
     for step in range(1, max_steps + 1):
+        use_model = model or (auto_model if (auto_model and step >= switch_at) else "")
         result = service._chat(
             prompts.REF_AGENT, base + transcript, tag=f"agent_{lang}#{step}",
-            max_tokens=16384, json_mode=True, temperature=0.2,
+            max_tokens=16384, json_mode=True, temperature=0.2, model=use_model,
         )
         payload = result.json_obj or {}
         action = str(payload.get("action") or "").strip().lower()
@@ -105,6 +113,13 @@ def solve(
             )
             continue
         if action == "final":
+            issue = judge.code_integrity_issue(code, lang)
+            if issue:
+                transcript += (
+                    f"\n\n### 第 {step} 步：final 提交的不是完整文件（{issue}）。"
+                    "请用 final 重新交从第一行到最后一行的完整程序，不要片段。"
+                )
+                continue
             batch = judge.run_solution(
                 lang, code, cases,
                 checker_type=spec.get("checker_type", "exact"),

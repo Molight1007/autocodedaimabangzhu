@@ -87,18 +87,39 @@ def _read_version(path: str) -> str:
 
 
 def probe_compiler(family: str) -> Optional[CompilerInfo]:
-    """探测 g++/gcc，返回 None 表示不可用（降级信号，不抛异常）。"""
+    """探测 g++/gcc/javac，返回 None 表示不可用（降级信号，不抛异常）。"""
     if family in _PROBE_CACHE:
         return _PROBE_CACHE[family]
-    names = ("g++.exe", "g++") if family == "g++" else ("gcc.exe", "gcc")
+    if family == "javac":
+        names = ("javac.exe", "javac")
+    else:
+        names = ("g++.exe", "g++") if family == "g++" else ("gcc.exe", "gcc")
     info: Optional[CompilerInfo] = None
-    for path in _candidate_paths(names):
+    for path in _candidate_paths(names) + (_jdk_candidates("javac") if family == "javac" else []):
         version = _read_version(path)
         if version:
             info = CompilerInfo(family=family, path=path, version=version)
             break
     _PROBE_CACHE[family] = info
     return info
+
+
+def _jdk_candidates(name: str) -> list[str]:
+    """JDK 装在带版本号的目录里（`C:\\Program Files\\Java\\jdk-21\\bin`、`/usr/lib/jvm/*/bin`），
+    不在 PATH 时靠这里兜底。只做一次 glob，命中即返回，不递归全盘。"""
+    import glob
+
+    patterns = (
+        f"/usr/lib/jvm/*/bin/{name}",
+        f"/opt/java/*/bin/{name}",
+        f"C:/Program Files/Java/*/bin/{name}",
+        f"C:/Program Files/Eclipse Adoptium/*/bin/{name}",
+        f"C:/Program Files/Microsoft/jdk*/*/bin/{name}",
+    )
+    found: list[str] = []
+    for pattern in patterns:
+        found.extend(sorted(glob.glob(pattern)))
+    return found
 
 
 def compile_cpp(
@@ -136,12 +157,48 @@ def compile_cpp(
     )
 
 
+def compile_java(
+    src_path: Path,
+    out_dir: Path,
+    *,
+    timeout_ms: int = COMPILE_TIMEOUT_MS,
+) -> ProcResult:
+    """javac 编译到 out_dir；返回 ProcResult（rc==0 成功，stderr 是编译器原文）。
+
+    `-encoding UTF-8`：题面/注释里的中文在 GBK 控制台下会直接编译失败。
+    `-d out_dir`：class 文件统一落到工作目录，运行期用 `-cp out_dir` 找。
+    """
+    info = probe_compiler("javac")
+    if info is None:
+        raise RunnerEnvError("未找到 javac（PATH 与常见 JDK 安装位均未命中）")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    argv = [
+        info.path,
+        "-encoding",
+        "UTF-8",
+        "-d",
+        str(out_dir),
+        str(src_path),
+    ]
+    return run_process(
+        argv, timeout_ms=timeout_ms, max_output_chars=200_000, cwd=src_path.parent
+    )
+
+
 def compiler_report() -> Dict[str, Optional[Dict[str, str]]]:
-    """三语言可用性快照，供题目 `lang_available` 与 UI 降级提示使用。"""
+    """各语言可用性快照，供题目 `lang_available` 与 UI 降级提示使用。"""
     cpp = probe_compiler("g++")
     cc = probe_compiler("gcc")
+    javac = probe_compiler("javac")
+    java_run = "java"
     return {
         "python": {"family": "python", "path": python_executable(), "version": "venv"},
         "cpp": cpp.to_dict() if cpp else None,
         "c": cc.to_dict() if cc else None,
+        "java": (
+            {"family": "javac", "path": javac.path, "version": javac.version,
+             "runtime": java_run}
+            if javac
+            else None
+        ),
     }

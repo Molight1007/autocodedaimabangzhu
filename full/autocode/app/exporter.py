@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 from ..store.db import Database, default_db_path, get_db, project_root
 
 HISTORY_LIMIT = 10
-EXT_MAP = {"python": "py", "cpp": "cpp", "c": "c"}
+EXT_MAP = {"python": "py", "cpp": "cpp", "c": "c", "java": "java"}
 TMP_SUFFIX = ".tmp"
 
 

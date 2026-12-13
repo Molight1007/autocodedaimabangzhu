@@ -43,9 +43,24 @@ def dispatch(path: str, payload: Dict[str, Any], method: str = "GET") -> Any:
     """路径 → 业务函数映射（与 server.py 的路由表一一对应）。"""
     verb = method.upper()
     if path == "/api/overview":
-        return api.overview()
+        try:
+            bank_id = int(payload.get("bank_id") or 0)
+        except (TypeError, ValueError):
+            bank_id = 0
+        return api.overview(bank_id)
     if path == "/api/problems":
-        return api.problem_list()
+        # 桌面版没有 query string，题库过滤由 payload 传（bank_id=0 表示全部）
+        try:
+            bank_id = int(payload.get("bank_id") or 0)
+        except (TypeError, ValueError):
+            bank_id = 0
+        return api.problem_list(bank_id)
+    if path == "/api/banks":
+        if verb == "POST":
+            return api.create_bank(payload)
+        return api.list_banks(str(payload.get("role") or "admin"))
+    if path == "/api/banks/move":
+        return api.move_problem_bank(payload)
     if path == "/api/quality":
         return api.quality()
     if path == "/api/settings":
@@ -65,6 +80,8 @@ def dispatch(path: str, payload: Dict[str, Any], method: str = "GET") -> Any:
         return api.import_batch(payload)
     if path == "/api/generate":
         return api.start_generate(payload)
+    if path == "/api/generate/batch":
+        return api.start_generate_batch(payload)
     if path == "/api/export":
         return api.export_problem(int(payload.get("id") or 0))
     if path == "/api/run":
@@ -111,7 +128,9 @@ def _dispatch_problem(path: str, payload: Dict[str, Any], verb: str) -> Any:
     if verb == "POST" and sub == "cases":
         return api.merge_cases({**payload, "problem_id": problem_id})
     if verb == "POST" and sub == "delete":
-        return api.delete_problem(problem_id)
+        return api.delete_problem(problem_id, str(payload.get("_role") or "admin"))
+    if verb == "POST" and sub == "solution":
+        return api.set_reference_solution(problem_id, payload)
     if verb == "POST" and sub == "ta-ask":
         return api.ta_ask({**payload, "problem_id": problem_id})
     if verb == "POST" and sub == "ta-clear":

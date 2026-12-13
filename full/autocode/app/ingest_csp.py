@@ -28,12 +28,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .layout_repair import (
     PROSE_MARKERS,
+    declares_multiline_output,
     drop_page_artifacts,
     sanitize_sample,
     strip_line_numbers,
 )
 
 from ..store.db import Database, get_db
+from .ingest_store import upsert_problem
 
 SOURCE_NAME = "CSP"
 
@@ -479,8 +481,11 @@ def parse_samples(
             sample.output_text = text_value
 
     samples = [by_index[key] for key in sorted(by_index)]
+    multiline_out = declares_multiline_output(lines)
     for sample in samples:
-        fixed_in, fixed_out, notes = sanitize_sample(sample.input_text, sample.output_text)
+        fixed_in, fixed_out, notes = sanitize_sample(
+            sample.input_text, sample.output_text, multiline_output=multiline_out
+        )
         sample.input_text, sample.output_text = fixed_in, fixed_out
         sample.notes.extend(notes)
     complete = [sample for sample in samples if sample.complete]
@@ -541,49 +546,10 @@ def _input_hash(input_text: str) -> str:
 
 
 def _upsert_problem(
-    db: Database, section: ProblemSection, *, source: str
+    db: Database, section: ProblemSection, *, source: str, bank_id: int = 1
 ) -> Tuple[int, bool, bool]:
-    """按 (source, source_id) 去重插入；返回 (problem_id, created, statement_updated)。
-
-    已存在时**更新题面**：旧行为是直接跳过，导致"修正题面后重新导入"永远不生效
-    （学生改了题面描述，工具里还是旧的）。spec_json 等付费产物绝不动。
-    """
-    existing = db.query_one(
-        "SELECT id, statement_md FROM problems WHERE source = ? AND source_id = ?",
-        (source, section.source_id),
-    )
-    if existing is not None:
-        statement = section.statement_md
-        updated = False
-        if str(existing["statement_md"] or "") != statement:
-            try:
-                with db.transaction() as conn:
-                    conn.execute(
-                        "UPDATE problems SET statement_md = ?, updated_at = ? WHERE id = ?",
-                        (statement, _now(), int(existing["id"])),
-                    )
-                updated = True
-            except sqlite3.IntegrityError:
-                pass  # statement_key 撞别的题：保留旧题面，不挡导入
-        return int(existing["id"]), False, updated
-    now = _now()
-    statement = section.statement_md
-    try:
-        with db.transaction() as conn:
-            cursor = conn.execute(
-                "INSERT INTO problems(title, source, source_id, statement_md, status, created_at, updated_at)"
-                " VALUES(?, ?, ?, ?, ?, ?, ?)",
-                (section.title, source, section.source_id, statement, "draft", now, now),
-            )
-            problem_id = int(cursor.lastrowid)
-    except sqlite3.IntegrityError:
-        hit = db.query_one(
-            "SELECT id FROM problems WHERE substr(statement_md,1,500) = ?", (statement[:500],)
-        )
-        if hit is None:
-            raise
-        return int(hit["id"]), False, False
-    return problem_id, True, False
+    """入库写库已拆到 `ingest_store.upsert_problem`（R4 行数门禁），这里只是转调。"""
+    return upsert_problem(db, section, source=source, bank_id=bank_id)
 
 
 def _upsert_samples(db: Database, problem_id: int, samples: Sequence[Sample]) -> None:
@@ -738,6 +704,7 @@ def ingest_sections(
     source: str = SOURCE_NAME,
     path_label: str = "<memory>",
     report: Optional[IngestReport] = None,
+    bank_id: int = 1,
 ) -> IngestReport:
     """把已切好的题目段落入库（md 路径与 PDF 路径共用同一套逻辑）。"""
     database = db or get_db()
@@ -747,7 +714,9 @@ def ingest_sections(
             section.lines, section_title=section.title
         )
         report.warnings.extend(warnings)
-        problem_id, created, statement_updated = _upsert_problem(database, section, source=source)
+        problem_id, created, statement_updated = _upsert_problem(
+            database, section, source=source, bank_id=bank_id
+        )
         if statement_updated:
             report.warnings.append(f"{section.title}: 题面已更新（样例层已同步刷新，spec 等已有产物保留）")
         _upsert_samples(database, problem_id, samples)

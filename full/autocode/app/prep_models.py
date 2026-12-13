@@ -54,13 +54,22 @@ OUTPUT_FLOAT = "float_eps"
 ALLOWED_OUTPUT_TYPES: tuple[str, ...] = (OUTPUT_SINGLE, OUTPUT_LIST, OUTPUT_ANY, OUTPUT_FLOAT)
 
 DEFAULT_MAX_CALLS = 40
+#: 从界面提交一道题时给的单题调用上限。完整流程实测 25~31 次调用，
+#: 旧值 30 只要任一阶段重试就会熔断（真实失败记录：calls 30/30）。
+#: 只在这里定义一次，界面、批量、CLI 都用它，避免各写各的数字。
+DEFAULT_JOB_BUDGET = 45
 #: 单题 token 上限（prompt+completion，含失败重试）。
-#: 取值依据：5 道成功题的单轮实际用量 9.2k~16.5k，中位数约 15k；按用户要求留 10 倍余量 → 150k。
-#: 它不是"防卡死"（那由 timeout 与子进程超时负责），而是**成本保险丝**：
-#: 防止空返回/截断/重试循环把单题烧到几十万（曾出现单题累计 183k）。
-DEFAULT_TOKEN_CAP = 150_000
+#: 简单题单轮 9.2k~16.5k；但 CSP 复杂题（数据抢修，spec 含多段数组/操作序列）
+#: 实测做完需约 180k，150k 会在数据快造完时误杀成 budget 失败。配合生成链路
+#: 的 shrink 截断策略（掐掉单次 3.5 万 token 的 grow 浪费）后给 220k 余量，
+#: 仍然挡住空返回/重试死循环烧到几十万；防卡死由 timeout 与子进程超时负责。
+DEFAULT_TOKEN_CAP = 220_000
 # 造 oracle 时的宽限时限：Python 参考解在最大数据上常超题面时限，这里要的是"算得出来"
-ORACLE_TIMEOUT_MS = 20_000
+ORACLE_TIMEOUT_MS = 10_000  # 题面时限 1~3s，10s 已够宽；20s 会让算不出的大 case 每条白等
+#: 单层单实现的整批预算。参考解若跑不动该层规模，每条都会跑满 ORACLE_TIMEOUT_MS；
+#: 实测某题 stress 层 7 条 × 2 份解 = 450 秒白磨，最后只落 1 条。超预算即停，
+#: 剩余条数记进 BatchResult.skipped，由上层决定降档或放弃该层。
+ORACLE_BATCH_BUDGET_MS = 25_000
 SAMPLE_TIMEOUT_MS = 10_000
 GENERATOR_TIMEOUT_MS = 20_000  # 上限题（n=1e5）Python 生成器 5s 不够；10s 仍能挡住死循环
 

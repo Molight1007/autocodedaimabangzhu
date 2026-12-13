@@ -1,22 +1,24 @@
-"""预生成流水线（设计 §5，P4）：一次付费、产物永久复用。
+"""预生成流水线（设计 §5，P4）：主链先出数据，教学材料随后补。
 
-顺序固定流水线，每阶段**独立落库、独立可重跑**：
+主链四步（必须全过，任一失败只停在出问题的那一步）：
 
-    ① spec      题面 → spec JSON          门：schema + grammar 定义 + 样例回放解析
-    ② generator 写 generator.py（不写数据）门：子进程执行 → grammar.parse+validate → 多 profile 覆盖
-    ③ 参考解    ref_py / ref_cpp / brute   门：编译 → 样例全过 → 小规模对拍
-    ④⑤ 分层数据 sample/boundary/exhaustive/stress + 期望输出（adversarial 需错解输入，由独立入口按需生成）
-    ⑥ 提示      L1/L2/L3（LLM，禁代码）+ L4（引用已验证参考解，不调 LLM）
+    ① 题面/样例补全 + spec   门：schema + grammar 定义 + 样例回放解析
+    ② generator               门：子进程执行 → grammar.parse+validate → 多 profile 覆盖
+    ③ 一份能过样例的参考解     门：样例全过（多解法/C++/暴力解不在这里）
+    ④ 分层数据 + 期望输出      门：格式门 + 一致性投票
 
-失败口径：任一阶段门不过 → `problems.status='failed'`、`failed_stage=<stage>`、错误原文入
-`problem_stage_runs.error_text`，**不静默降级成 prepared**。
+主链走完即 `status='prepared'`：数据已经能用。之后跑「增强链」
+（多解法 / 对拍 / 提示 / 逐行解析 / 题解），逐项独立，补不齐只记 note，
+不回滚主链、不改 prepared；全部达标才盖 `artifact_version`。
 
-预算：`Budget(max_calls=40)`，每次 LLM 调用记 1；超限立刻 `BudgetExhausted` → failed_stage=budget。
+每步产物单独记账（`prep_stage_artifacts`），输入指纹有效就复用（0 次 LLM），
+失败不整题回滚 —— 重跑从断点继续，不重烧前面成功的调用。
 
 文件分工（R4 行数门禁）：
 - 数据结构/词表 → `prep_models.py`
-- 纯判定规则  → `prep_rules.py`
+- 纯判定规则   → `prep_rules.py`
 - SQL 写入     → `prep_store.py`
+- 指纹/断点/增强链 → `prep_chain.py`
 - 本文件只做编排 + 每阶段的门
 """
 
@@ -31,10 +33,10 @@ from ..engine.datagen import grammar as grammar_engine
 from ..engine.datagen import input_parser
 from ..engine.runner import VERDICT_AC, run_case
 from ..engine.verify import cross_check as cross_check_engine
+from ..llm.client import escalation_for
 from ..prompts import loader as prompts
 from ..store.db import Database, get_db
-from . import artifact_gate, cross_service, judge, repair_service
-from .hint_service import run_hints_stage
+from . import artifact_gate, judge, repair_service
 from .prep_models import (
     ARTIFACT_VERSION,
     DEFAULT_MAX_CALLS,
@@ -42,6 +44,7 @@ from .prep_models import (
     GENERATOR_TIMEOUT_MS,
     MAX_GENERATOR_ATTEMPTS,
     MAX_SPEC_ATTEMPTS,
+    ORACLE_BATCH_BUDGET_MS,
     ORACLE_TIMEOUT_MS,
     SAMPLE_TIMEOUT_MS,
     STAGE_ARTIFACTS,
@@ -71,8 +74,13 @@ from .prep_rules import (
     user_blocks,
 )
 from .prep_llm import LlmStageMixin
+from .prep_solution import SolutionStageMixin
+from .prep_chain import (
+    chain_stage, ensure_data_floor, fingerprint, reuse_layers, run_enrichment,
+    stage_references_core,
+)
 from .prep_store import PrepStore
-from .solutions import build_all, explain, mark_primary, similar_local
+from .solutions import build_core
 from .spec_fallback import parser_fallback
 
 __all__ = [
@@ -95,7 +103,7 @@ __all__ = [
 #: 分阶段思考策略与 tag→stage 解析见 `prep_models.THINKING_POLICY / stage_key`。
 
 
-class PrepService(LlmStageMixin):
+class PrepService(LlmStageMixin, SolutionStageMixin):
     """流水线编排器。`client` 允许注入（测试用桩），默认按环境变量建真实客户端。"""
 
     def __init__(
@@ -140,6 +148,14 @@ class PrepService(LlmStageMixin):
         # 默认 True ⇒ 完整版行为与以前完全一致。
         self.enable_teaching = bool(enable_teaching)
         self.gate_profile = "full" if self.enable_teaching else "data"
+        # 主链（造数据）与增强链（教学材料）的调用预算上限。
+        # 旧值：盲写 4 次 + 12 步 agent，实测单题 references 阶段就能烧掉 163 次调用；
+        # 主链只需要一份能过样例的解，失败就明确报错，不再无限试跑。
+        self.core_ref_attempts = 2
+        # 试跑步数：盲写失败后要「暴力验证 + 小步优化」，6 步常在收尾前用完
+        self.core_agent_steps = 8
+        # 增强链是否真的全部补齐（由库里的产物审计决定，不是"我跑过了"）。
+        self.teaching_complete = False
         # 进度回调（可选）：精简版用它把「当前阶段」写进任务表；默认 None ⇒ 旧行为不变。
         self.progress_cb = progress_cb
 
@@ -148,12 +164,19 @@ class PrepService(LlmStageMixin):
         LlmStageMixin.use_problem(self, problem_id)
 
     def prepare(self, problem_id: int) -> PrepReport:
+        """主链四步先出数据，教学材料随后补；失败只停在出问题的那一步。
+
+        旧行为九步串成一条，任一阶段失败就 restore_problem 把整题还原。现在每步
+        单独记账（prep_stage_artifacts）、输入指纹有效就复用；主链成功即 prepared，
+        教学材料失败只记 note；失败不回滚已成功的阶段，下次从断点继续。
+        """
         started = time.perf_counter()
         report = PrepReport(problem_id=int(problem_id))
         self._notes = []
         self._problem_id = int(problem_id)
         self._calls_this_run = 0
         self._tokens_this_run = 0
+        self.teaching_complete = False
         problem = self.store.load_problem(int(problem_id))
         if problem is None:
             report.error = f"题目 {problem_id} 不存在"
@@ -165,114 +188,105 @@ class PrepService(LlmStageMixin):
             report.failed_stage = STAGE_SPEC
             self.store.mark_failed(int(problem_id), STAGE_SPEC, report.error)
             return report
-        # 客户端 + 记账回调（含失败/重试），与 use_problem 同一实现
         self.use_problem(int(problem_id))
-
-        # 失败回滚点：本流程逐阶段落库，中途失败会留下「新数据 + 旧解析」的错配。
-        # 旧产物先留在内存，任一阶段失败就整题还原，库不会停在半路。
-        snapshot = self.store.snapshot_problem(int(problem_id))
-        self.store.update_problem(int(problem_id), status=STATUS_PREPARING, failed_stage=None)
+        pid = int(problem_id)
+        self.store.update_problem(pid, status=STATUS_PREPARING, failed_stage=None)
+        # repair / spec 只依赖题面与样例；generator 之后还要依赖生成的 spec。
+        fp_input = fingerprint(problem, samples)
         try:
-            # ① 补全：把图里的规则翻译成文字、把被 PDF 拆坏的样例还原。
-            # 不做这一步，正文丢了规则的题会一路错到参考解（实测题「数字变换」）。
-            repair = self._run_stage(
-                report, STAGE_REPAIR, repair_service.run_repair_stage, self, problem, samples
-            )
+            # ① 题面/样例补全
+            try:
+                repair = chain_stage(
+                    self, report, STAGE_REPAIR, fp_input,
+                    repair_service.run_repair_stage, self, problem, samples,
+                    reuse=lambda: {"status": "reused"},
+                )
+            except StageFailure as exc:
+                # 复核失败只说明没补出插图规则；账本已记 failed，主链用原题面继续。
+                self._note(f"题面补全未完成（不阻断主链）：{exc.message[:160]}")
+                repair = {}
             problem["statement_extra"] = str(repair.get("statement_extra") or "")
             report.repair = {key: repair.get(key) for key in ("status", "confidence", "need_human")}
-            samples = self.store.load_samples(int(problem_id))
+            samples = self.store.load_samples(pid)
 
-            spec = self._run_stage(report, STAGE_SPEC, self._stage_spec_reuse, problem, samples)
+            # ② spec（账本命中时直接复用库里的 spec，0 次 LLM）
+            spec = chain_stage(
+                self, report, STAGE_SPEC, fp_input,
+                self._stage_spec_reuse, problem, samples,
+                reuse=lambda: self._stage_spec_reuse(problem, samples)[0],
+            )
             report.spec = {key: value for key, value in spec.items() if key != "samples"}
             problem["spec_json"] = spec_block(spec, drop_samples=False)
+            fp_spec = fingerprint(problem, samples, spec)
 
-            generator_code = self._run_stage(
-                report, STAGE_GENERATOR, self._stage_generator, problem, spec
+            # ③ 生成器
+            generator_code = chain_stage(
+                self, report, STAGE_GENERATOR, fp_spec,
+                self._stage_generator, problem, spec,
+                reuse=lambda: self.store.load_generator(pid),
             )
             report.generator_ok = True
 
-            refs = self._run_stage(
-                report, STAGE_REFERENCES, self._stage_references, problem, spec, samples, generator_code
+            # ④ 主链参考解：一份能过样例的解即可
+            refs = chain_stage(
+                self, report, STAGE_REFERENCES, fp_spec,
+                stage_references_core, self, problem, spec, samples,
+                reuse=lambda: self.store.load_references(pid),
             )
             report.refs = list(refs.values())
             ready, missing = references_ready(refs)
             if not ready:
-                raise StageFailure(STAGE_REFERENCES, f"参考解未通过对拍认证：{', '.join(missing)}")
+                raise StageFailure(STAGE_REFERENCES, f"参考解未通过样例：{', '.join(missing)}")
             codes = {"generator": generator_code}
             for key, artifact in refs.items():
                 codes[key] = artifact.code
-            hits = self.store.check_injection_followed(int(problem_id), codes)
+            hits = self.store.check_injection_followed(pid, codes)
             if hits:
                 self._note(f"生成代码命中题面注入标识符（injection_followed）：{sorted(hits)}")
             report.injection_followed = bool(hits)
             report.injection_hits_in_code = sorted(hits or [])
-            # 参考解可信度审计：排在 datasets / hints / line_notes / explain 之前，
-            # 被剔除的解不参与期望输出计算，也不会再写进提示和题解。
-            # 纯 AST 判据，不跑代码、不调 LLM、无计时噪声。
-            if self.enable_llm_extras:
-                try:
-                    from . import ref_audit
 
-                    dropped = ref_audit.audit_claims(self, refs)
-                    if dropped:
-                        # save_references 会删掉不在 keep 里的 (lang, role)，同步清库
-                        self.store.save_references(int(problem_id), refs)
-                        report.refs = list(refs.values())
-                except Exception as exc:  # noqa: BLE001 - 审计失败不阻断整题
-                    self._note(f"参考解复杂度声明审计跳过：{str(exc)[:160]}")
-            report.layers = self._run_stage(
-                report, STAGE_DATASETS, self._stage_datasets, problem, int(problem_id), spec,
-                generator_code, refs,
+            # ⑤ 分层数据 + 期望输出
+            report.layers = chain_stage(
+                self, report, STAGE_DATASETS, fp_spec,
+                self._stage_datasets, problem, pid, spec, generator_code, refs,
+                reuse=lambda: reuse_layers(self.store, pid),
             )
-            if self.enable_teaching:
-                report.hints = self._run_stage(
-                    report, STAGE_HINTS, run_hints_stage, self, problem, spec, refs
-                )
-            if self.enable_llm_extras and self.enable_teaching:
-                try:
-                    from . import line_notes
 
-                    line_notes.generate(self, problem, spec, refs)
-                except StageFailure as exc:
-                    self._note(f"逐行代码解析跳过：{exc.message[:100]}")
-            try:
-                analysis = (
-                    explain(self, problem, spec, refs)
-                    if (self.enable_llm_extras and self.enable_teaching)
-                    else None
-                )
-                if analysis:
-                    similar_local(self, int(problem_id), analysis.get("tags") or [])
-            except StageFailure as exc:
-                self._note(f"题解生成失败：{exc.message[:120]}")
-            # 产物门：版本号必须由库里的产物自证，不能"跑完就盖章"。
-            # 上面几处软阶段失败只记 note，若不在这里拦住，半新产物会被标成新版，
-            # select_targets 便再也不会选中它（「代码改了、界面还是旧的」的死循环）。
-            self._run_stage(report, STAGE_ARTIFACTS, artifact_gate.gate_stage, self, int(problem_id))
-            # 只有走完整流程（含逐行解析/题解/备选解）才盖当前版本号；精简版（无教学产物）
-            # 与离线模式产出的都是"能用但不是完整契约"的产物，盖章就等于谎报。
+            # 主链走完 = 数据已就绪。先落 prepared，教学材料随后补，补不上不影响它。
+            self.store.update_problem(
+                pid, status=STATUS_PREPARED, failed_stage=None,
+                tier=spec.get("tier") or "A",
+                lang_available=",".join(available_langs()),
+            )
+            self.teaching_complete = run_enrichment(
+                self, report, problem, spec, samples, generator_code, refs, pid, fp_spec
+            )
+
+            # 产物门写进阶段账本，界面才能看到「产物验收」通过/卡住
+            self._run_stage(report, STAGE_ARTIFACTS, artifact_gate.gate_stage, self, pid,
+                            source_hash=fp_spec)
             keep_version = int(problem.get("artifact_version") or 0)
             self.store.update_problem(
-                int(problem_id),
+                pid,
                 status=STATUS_PREPARED,
                 failed_stage=None,
                 tier=spec.get("tier") or "A",
                 lang_available=",".join(available_langs()),
                 artifact_version=ARTIFACT_VERSION
-                if (self.enable_llm_extras and self.enable_teaching)
+                if (self.enable_llm_extras and self.enable_teaching and self.teaching_complete)
                 else keep_version,
             )
             report.ok = True
         except BudgetExhausted as exc:
             report.failed_stage = "budget"
             report.error = str(exc)
-            self.store.restore_problem(int(problem_id), snapshot)
-            self.store.mark_failed(int(problem_id), "budget", str(exc))
+            # 失败只停在出问题的那一步：已成功的阶段产物保留，不再整题回滚。
+            self.store.mark_failed(pid, "budget", str(exc))
         except StageFailure as exc:
             report.failed_stage = exc.stage
             report.error = f"{exc.message}\n{exc.detail}".strip()
-            self.store.restore_problem(int(problem_id), snapshot)
-            self.store.mark_failed(int(problem_id), exc.stage, report.error)
+            self.store.mark_failed(pid, exc.stage, report.error)
         finally:
             report.elapsed_ms = (time.perf_counter() - started) * 1000.0
             report.budget = self.budget.to_dict()
@@ -283,12 +297,22 @@ class PrepService(LlmStageMixin):
         return report
 
     # ── 阶段骨架 ────────────────────────────────────────────────────────────
-    def _run_stage(self, report: PrepReport, stage: str, func: Any, *args: Any) -> Any:
-        """跑一个阶段：记录 stage_runs、把任何异常收敛成 StageFailure。"""
+    def _run_stage(
+        self, report: PrepReport, stage: str, func: Any, *args: Any,
+        source_hash: str = "",
+    ) -> Any:
+        """跑一个阶段：记录 stage_runs、把任何异常收敛成 StageFailure。
+
+        `source_hash` 非空时顺手把「这一步在什么输入下成功/失败」写进阶段账本，
+        供下次重跑判定能不能复用。失败也写，界面才知道卡在哪一步。
+        """
         if self.deadline_ts is not None and time.monotonic() > self.deadline_ts:
             error = f"单题超过时限（进入阶段 {stage} 前 deadline 已到）"
             report.stages.append(StageRecord(stage, False, 0.0, error=error))
             self.store.record_stage_run(report.problem_id, stage, detail="", error=error)
+            if source_hash:
+                self.store.save_stage(report.problem_id, stage, source_hash=source_hash,
+                                      status="failed", error=error)
             raise StageFailure("timeout", error)
         started = time.perf_counter()
         if self.progress_cb is not None:
@@ -306,18 +330,29 @@ class PrepService(LlmStageMixin):
                 error = str(exc)
             report.stages.append(StageRecord(stage, False, elapsed, error=error))
             self.store.record_stage_run(report.problem_id, stage, detail="", error=error)
+            if source_hash:
+                self.store.save_stage(report.problem_id, stage, source_hash=source_hash,
+                                      status="failed", error=error)
             raise
         except Exception as exc:  # noqa: BLE001 - 任何异常都归到该阶段，禁止静默
             elapsed = (time.perf_counter() - started) * 1000.0
             detail_text = traceback.format_exc(limit=3)[-1500:]
             report.stages.append(StageRecord(stage, False, elapsed, error=repr(exc)))
             self.store.record_stage_run(report.problem_id, stage, detail="", error=detail_text)
+            if source_hash:
+                self.store.save_stage(report.problem_id, stage, source_hash=source_hash,
+                                      status="failed", error=detail_text)
             raise StageFailure(stage, f"阶段异常：{exc}", detail=detail_text) from exc
         elapsed = (time.perf_counter() - started) * 1000.0
         report.stages.append(StageRecord(stage, True, elapsed, detail=detail))
         self.store.record_stage_run(report.problem_id, stage, detail=detail, error="")
+        if source_hash:
+            self.store.save_stage(report.problem_id, stage, source_hash=source_hash,
+                                  status="ok", detail=str(detail))
         self._log(f"== 阶段 {stage} 通过（{elapsed:.0f}ms）：{detail}")
         return value
+
+    # 主链参考解见 prep_chain.stage_references_core；增强链见 prep_chain.run_enrichment。
 
     # ── ① spec ──────────────────────────────────────────────────────────────
     def _stage_spec_reuse(
@@ -402,16 +437,23 @@ class PrepService(LlmStageMixin):
         feedback = ""
         last_error = ""
         last_code = ""
+        # 与写解同口径：前一半尝试用主模型，剩下的换 pro。生成器写不出来时整题卡死
+        # （真实事故：数据抢修卡在 generator），而同一提示词让 flash 反复试收益很低。
+        upgrade_to = escalation_for(self.client)
+        switch_at = max(2, MAX_GENERATOR_ATTEMPTS // 2 + 1)
         for attempt in range(1, MAX_GENERATOR_ATTEMPTS + 1):
+            use_model = upgrade_to if (upgrade_to and attempt >= switch_at) else ""
+            if use_model and attempt == switch_at:
+                self._note(f"generator 第 {attempt} 次改用 {use_model}（前 {attempt - 1} 次未通过验证）")
             result = self._chat(
                 prompts.GENERATOR, base_user + feedback, tag=f"generator#{attempt}",
-                max_tokens=16384, json_mode=False,
+                max_tokens=16384, json_mode=False, model=use_model,
             )
             code = judge.extract_code(result.content, "python")
             last_code = code
             # 先验"是不是完整文件"，再验"跑不跑得通"。片段直接退回重发，不送执行器：
             # 否则只会拿到 `NameError`，把方向误导成"数据格式有问题"（实测题「数据抢修」）。
-            broken = judge.generator_integrity_issue(code)
+            broken = judge.code_integrity_issue(code, "python") or judge.generator_integrity_issue(code)
             if broken:
                 last_error = f"生成器代码不完整：{broken}"
                 self._note(f"generator#{attempt} 返回的不是完整文件：{broken}")
@@ -447,90 +489,6 @@ class PrepService(LlmStageMixin):
         from . import generator_probe
 
         return generator_probe.probe(spec, code)
-
-    # ── ③ 参考解 + 小规模对拍 ────────────────────────────────────────────────
-    def _stage_references(
-        self,
-        problem: Dict[str, Any],
-        spec: Dict[str, Any],
-        samples: List[Dict[str, str]],
-        generator_code: str,
-    ) -> Tuple[Dict[str, RefArtifact], str]:
-        sample_cases = [
-            {"id": f"sample{i}", "input": sample.get("input", ""), "expected": sample.get("output", "")}
-            for i, sample in enumerate(samples, start=1)
-        ]
-        refs: Dict[str, RefArtifact] = build_all(self, problem, spec, samples, sample_cases)
-        self.store.save_references(int(problem["id"]), refs)
-
-        tiny_cases, rejected = self._generate_cases(
-            spec, generator_code, profile="tiny", count=self.cross_cases, seed_base=1000
-        )
-        cross_detail = cross_service.cross_check(self, spec, refs, tiny_cases)
-        if rejected:
-            cross_detail += f"，生成被拒 {rejected} 条"
-        cross_service.verify_from_cross(self, refs, tiny_cases)
-        mark_primary(refs)
-        self.store.save_references(int(problem["id"]), refs)
-        return refs, cross_detail
-
-    def _build_solution(
-        self,
-        problem: Dict[str, Any],
-        spec: Dict[str, Any],
-        samples: List[Dict[str, str]],
-        *,
-        lang: str,
-        role: str,
-        template: str,
-        cases: List[Dict[str, Any]],
-        attempts: int,
-        approach_hint: str = "",
-    ) -> RefArtifact:
-        artifact = RefArtifact(lang=lang, role=role, code="", samples_total=len(cases))
-        base_user = (
-            user_blocks(statement_excerpt(problem), samples)
-            + f"\n\n## 目标语言\nlang = {lang}\n\n## 已确认的 spec\n"
-            + spec_block(spec)
-        )
-        if approach_hint:
-            base_user += f"\n\n## 指定解法\n{approach_hint}\n必须按这个思路实现，不要换成别的算法。"
-        feedback = ""
-        last_error = ""
-        for attempt in range(1, attempts + 1):
-            fresh = attempt % 2 == 0  # 偶数次独立重写（换思路），避免在同一错解上打转
-            result = self._chat(
-                template, base_user if fresh else base_user + feedback,
-                tag=f"{role}_{lang}#{attempt}", max_tokens=32768, json_mode=False,
-                temperature=0.0 if attempt == 1 else (0.8 if fresh else 0.35),
-            )
-            code = judge.extract_code(result.content, lang)
-            last_code = code
-            banned = self.store.load_tags(int(problem["id"])).get("injection_tokens") or []
-            hit = [name for name in banned if name in code]
-            if hit:
-                last_error = f"代码使用了题面注入要求的标识符 {hit}，必须改名后重出"; feedback = "\n\n" + last_error
-                continue
-            batch = judge.run_solution(
-                lang,
-                code,
-                cases,
-                checker_type=spec.get("checker_type", "exact"),
-                float_eps=float(spec.get("float_eps") or 1e-6),
-                time_limit_ms=SAMPLE_TIMEOUT_MS,
-            )
-            if batch.compile_error:
-                last_error = batch.compile_error
-            elif not batch.all_accepted:
-                last_error = judge.failure_hint(batch, cases=cases)
-            else:
-                artifact.code = code
-                artifact.samples_passed = sum(1 for run in batch.runs if run.accepted)
-                artifact.verify_record = {"sample_max_elapsed_ms": batch.max_elapsed_ms}
-                return artifact
-            feedback = ("\n\n上一次提交的代码未通过样例。错误与输入/期望/实际如下：\n" + last_error[:2200]
-                        + "\n上一次的代码：\n```" + lang + "\n" + last_code[:6000] + "\n```\n请在这份代码上定位修改。")
-        raise StageFailure(STAGE_REFERENCES, f"{role}({lang}) 连续 {attempts} 次未通过样例", detail=last_error[:2000])
 
     # ── ④⑤ 分层数据 + 期望输出 ───────────────────────────────────────────────
     def _stage_datasets(
@@ -598,16 +556,44 @@ class PrepService(LlmStageMixin):
                 self._note(f"数据组「{group['name']}」被格式门拒绝 {rejected} 条")
 
         generated = sum(len(layers[layer]) for layer in data_plan.LAYERS)
-        # 落地不足就当场补：产物门（artifacts）要求非样例数据 ≥MIN_TOTAL，
-        # 让它在 10 分钟流水线的最后一步才失败，等于白烧一遍 LLM 调用。
-        # 这里不看 plan 来源（default 计划也可能被格式门砍到不足）。
-        if generated < data_plan.MIN_TOTAL:
-            want = data_plan.MIN_TOTAL - generated
+        # 产物门要求非样例数据 ≥MIN_TOTAL；多造 3 条缓冲，因为后面跑参考解算
+        # 期望输出还会再筛掉一批。不看 plan 来源，default 计划也会被格式门砍空。
+        if generated < data_plan.MIN_TOTAL + 3:
+            want = data_plan.MIN_TOTAL + 3 - generated
             extra, _rejected = self._generate_cases(
                 spec, generator_code, profile="tiny", count=want + 2, seed_base=8000
             )
             layers["exhaustive"].extend(data_plan.diverse_select(extra, want, seen))
             self._note(f"有效数据不足 {data_plan.MIN_TOTAL} 条，已补生成 {want} 条")
+
+        # 产物门要 boundary+exhaustive、评分门要 boundary+stress；缺组当场补齐。
+        # stress 按 max→mid→small 依次尝试：生成器造不出该规模时，直接放弃会让压力层
+        # 恒为 0。降档要明说（note 里写清），不拿小数据冒充「大规模压力」。
+        for layer, profiles, seed_base in (
+            ("boundary", ("edge",), 9100),
+            ("exhaustive", ("tiny", "edge"), 9300),
+            ("stress", ("max", "mid", "small"), 9200),
+        ):
+            if layers[layer]:
+                continue
+            for profile in profiles:
+                extra, _rejected = self._generate_cases(
+                    spec, generator_code, profile=profile, count=6, seed_base=seed_base
+                )
+                picked = data_plan.diverse_select(extra, 3, seen)
+                if not picked:
+                    continue
+                layers[layer].extend(picked)
+                if profile != profiles[0]:
+                    self._note(
+                        f"{layer} 层按 {profiles[0]} 档造不出合法数据，已降档到 {profile}"
+                        f"（{len(picked)} 条；实际规模见各条 size_class）"
+                    )
+                break
+            if not layers[layer]:
+                self._note(
+                    f"{layer} 层补生成仍无合法数据（已试 {'/'.join(profiles)}），请检查生成器"
+                )
 
         self._note(
             "adversarial 层需学生错解，由独立入口 generate_adversarial 按需生成，"
@@ -620,6 +606,7 @@ class PrepService(LlmStageMixin):
                     self._note(f"{layer} 层没有合法数据（生成全被拒），跳过")
                 continue
             rows.extend(self._build_layer_rows(spec, refs, layer=layer, cases=cases))
+        rows = ensure_data_floor(self, spec, refs, generator_code, rows, seen)
         self.store.clear_generated_layers(problem_id)
         counts = self.store.save_cases(problem_id, rows)
         self.store.save_data_plan(problem_id, data_plan.summary(plan, counts))
@@ -650,10 +637,17 @@ class PrepService(LlmStageMixin):
             batch = judge.run_solution(
                 artifact.lang, artifact.code, cases, checker_type=checker,
                 float_eps=eps, time_limit_ms=ORACLE_TIMEOUT_MS, compare_expected=False,
+                budget_ms=ORACLE_BATCH_BUDGET_MS,
             )
             if batch.compile_error:
                 self._note(f"{key} 在 {layer} 层编译失败，跳过该实现")
                 continue
+            if batch.skipped:
+                # 参考解跑不动这层规模：如实记账，不假装「这层数据就是不够」
+                self._note(
+                    f"{key} 在 {layer} 层超预算，跳过 {batch.skipped} 条"
+                    f"（参考解处理不了该规模，需更优解法或降档）"
+                )
             impls[key] = judge.batch_outputs(batch)
         if not impls:
             raise StageFailure(STAGE_DATASETS, f"{layer} 层没有任何实现产出期望输出")
@@ -662,7 +656,7 @@ class PrepService(LlmStageMixin):
         for case in cases:
             case_id = case["id"]
             values = {key: outputs.get(case_id) for key, outputs in impls.items()}
-            verdict = self._agree(values, checker, eps)
+            verdict = agree(values, checker, eps)
             if verdict["output"] is None:
                 self._note(f"{layer}/{case_id} 无一致期望输出，跳过")
                 continue
@@ -691,10 +685,8 @@ class PrepService(LlmStageMixin):
             )
         return rows
 
-    def _agree(self, values: Dict[str, Optional[str]], checker: str, eps: float) -> Dict[str, Any]:
+    def _agree(self, values: Any, checker: str, eps: float) -> Dict[str, Any]:
         return agree(values, checker, eps)
-
-
 
     # ── 数据生成工具 ────────────────────────────────────────────────────────
     def _generate_cases(
@@ -706,7 +698,7 @@ class PrepService(LlmStageMixin):
         count: int,
         seed_base: int,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """子进程调 generator 出数据，逐条过 grammar + constraints（不合法即丢弃并计数）。"""
+        """真跑 generator 出数据；过大输入（>512KB，实测 11.9MB 会拖垮 oracle）也拒。"""
         cases: List[Dict[str, Any]] = []
         rejected = 0
         for offset in range(count):
@@ -723,7 +715,7 @@ class PrepService(LlmStageMixin):
             except grammar_engine.GrammarError:
                 rejected += 1
                 continue
-            if input_parser.validate_input(spec, parsed):
+            if input_parser.validate_input(spec, parsed) or len(text) > 512_000:
                 rejected += 1
                 continue
             checks = grammar_engine.evaluate_constraints(spec.get("constraints_exec") or [], parsed)

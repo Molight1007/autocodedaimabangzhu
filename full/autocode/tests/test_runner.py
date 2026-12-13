@@ -22,6 +22,7 @@ from autocode.engine.runner import (
 )
 
 HAS_CPP = probe_compiler("g++") is not None
+HAS_JAVA = probe_compiler("javac") is not None
 
 
 class TestPythonRun(unittest.TestCase):
@@ -181,3 +182,27 @@ class TestPrepareOnce(unittest.TestCase):
         batch = judge.run_solution("cpp", "int main(){ this is not cpp }", [{"id": "c0", "input": "1"}])
         self.assertTrue(batch.compile_error)
         self.assertEqual(batch.runs, [])
+
+    @unittest.skipUnless(HAS_JAVA, "环境无 javac，跳过")
+    def test_java_runs_and_reports_ce(self) -> None:
+        """Java 走 javac 编译 + `java -cp <dir> Main` 运行；入口类名固定 Main。
+
+        这条守的是 2026-12-12 新增的第三语言：类名写错、编译失败要能被判成 CE，
+        而不是笼统的 system_error；正常代码必须真跑出答案。
+        """
+        ok_code = (
+            "import java.util.Scanner;\n"
+            "public class Main {\n"
+            "    public static void main(String[] args) {\n"
+            "        Scanner sc = new Scanner(System.in);\n"
+            "        System.out.println(sc.nextLong() * 2);\n"
+            "    }\n"
+            "}\n"
+        )
+        case = run_case("java", ok_code, "21\n", 15000)
+        self.assertEqual(case["verdict"], VERDICT_AC, case)
+        self.assertEqual(case["stdout"].strip(), "42")
+
+        bad = run_case("java", "public class Main { void broken( }", "1\n", 15000)
+        self.assertEqual(bad["verdict"], VERDICT_CE, bad)
+        self.assertTrue(str(bad.get("compile_output") or bad.get("stderr") or "").strip())

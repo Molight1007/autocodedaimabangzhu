@@ -60,6 +60,11 @@ build_exe.bat
 upload.bat
 Git使用指南.md
 File/key.txt
+
+# 交付物与展示产物（手册、截图、架构图 HTML 等，只本地保留）
+/output/
+/auto code完整版展示/
+*.docx
 # 旧工程测试目录（仅根级；必须带前导斜杠，否则 tests/ 会连带忽略 autocode/tests/）
 # 注意：此处不要再加 !autocode/tests/** —— 否定模式会让 `git check-ignore -v` 把它当作
 # "匹配到的规则"输出并返回 0，反而制造"测试被忽略"的假警报（`-q` 不受否定模式影响，

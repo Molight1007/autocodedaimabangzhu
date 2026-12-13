@@ -31,7 +31,7 @@ from ..store.db import Database, get_db
 LAYER = "adversarial"
 MAX_LLM_CASES = 12
 MAX_FUZZ_CASES = 120
-SUPPORTED_LANGS = ("c", "cpp", "python")
+SUPPORTED_LANGS = ("c", "cpp", "python", "java")
 #: 规模阶梯：从已有的大数据用例截断出不同 q 的合法长序列。
 #: 模型擅长给"触发条件"但不擅长（也没预算）逐行写出长输入，这一步由本地确定性完成。
 SCALE_STEPS = (20, 51, 60, 80, 100, 200, 500, 1000, 5000)

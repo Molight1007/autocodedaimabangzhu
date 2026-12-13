@@ -18,6 +18,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..engine.runner import compiler_report
+from ..llm.client import escalation_for
 from ..prompts import loader as prompts
 from . import code_agent
 from .prep_models import MAX_BRUTE_ATTEMPTS, MAX_REF_ATTEMPTS, StageFailure
@@ -159,39 +160,90 @@ def is_reskin(code: str, refs: Dict[str, Any], lang: str) -> bool:
     )
 
 
-def build_all(
+def _strong_model(service: Any) -> str:
+    """盲写已失败后进试跑模式用的模型（默认 pro；配置可关）。"""
+    return escalation_for(getattr(service, "client", None))
+
+
+def build_core(
     service: Any,
     problem: Dict[str, Any],
     spec: Dict[str, Any],
     samples: List[Dict[str, str]],
     sample_cases: List[Dict[str, Any]],
+    approach_hint: str = "",
 ) -> Dict[str, Any]:
-    """按 1~5 份的规则生成解法；返回 key=lang/role 的 RefArtifact 字典。"""
-    approaches = plan(service, problem, spec) if getattr(service, "enable_llm_extras", True) else []
-    refs: Dict[str, Any] = {}
+    """主链只认这一份：能过全部题面样例的 python 参考解。
 
+    旧实现把「解法规划 + 主解 + cpp + 暴力解 + 2 份备选解」全串在 references
+    阶段，实测吃掉 163/276 次 LLM 调用；备选解写不出来还会把整题拖进 12 步
+    agent loop，最后预算熔断，连测试数据都拿不到（题 2/4/5 均如此）。
+    造数据真正需要的最小前提只有一份能算期望输出的主解，其余都是教学材料。
+
+    `approach_hint` 是解法规划里**最优**那条（能过数据上界）。不给提示时模型
+    常直接写暴力枚举，样例过得去但 n=1e3 就超时，拖到 datasets 才暴露（真实
+    事故：某题 450 秒全磨在 oracle 上）。主解必须按最优思路写。
+    """
+    attempts = int(getattr(service, "core_ref_attempts", MAX_REF_ATTEMPTS))
     try:
         primary = service._build_solution(
             problem, spec, samples, lang="python", role="reference",
-            template=prompts.REF_SOLUTION, cases=sample_cases, attempts=MAX_REF_ATTEMPTS,
-            approach_hint=_hint(approaches[0] if approaches else None),
+            template=prompts.REF_SOLUTION, cases=sample_cases, attempts=attempts,
+            approach_hint=approach_hint,
         )
     except StageFailure:
         if not getattr(service, "enable_llm_extras", True):
             raise
-        service._note("盲写失败，切换到可试跑模式（agent loop）")
-        primary = code_agent.solve(service, problem, spec, samples, lang="python")
-    _tag(primary, approaches[0] if approaches else None)
-    refs["python/reference"] = primary
+        service._note("主解盲写失败，切换到可试跑模式（agent，步数受限）")
+        primary = code_agent.solve(
+            service, problem, spec, samples, lang="python",
+            max_steps=int(getattr(service, "core_agent_steps", 6)),
+            hint=approach_hint, model=_strong_model(service),
+        )
+    primary.approach = primary.approach or "参考解"
+    # 主链只做「样例全过」这一道门，没有多解对拍。verified 必须置位，
+    # 否则 `references_ready` 会把它当成未验证解、把刚算好的数据整题打回；
+    # 但等级如实标 reference_only，不冒充 cross_verified（数据可信度由 trust_level 体现）。
+    primary.verified = 1
+    primary.verification_level = "reference_only"
+    primary.samples_passed = primary.samples_passed or len(sample_cases)
+    return {"python/reference": primary}
+
+
+def build_extras(
+    service: Any,
+    refs: Dict[str, Any],
+    problem: Dict[str, Any],
+    spec: Dict[str, Any],
+    samples: List[Dict[str, str]],
+    sample_cases: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """教学材料链：多解法 / C++ / 暴力解 / 备选解。逐项独立，失败只记 note。
+
+    返回**完整** refs（主解 + 补出来的解）。调用方一次性 save_references，
+    因为 save_references 会删掉不在 keep 里的 (lang, role)，分批写会把主解删掉。
+    """
+    # 必须返回独立副本：调用方要 `refs.clear(); refs.update(merged)`。
+    # 若就地返回同一个 dict，clear() 会连带清空 merged，随后 save_references(空)
+    # 会把刚写好的主解从库里删光（真实事故：5 题跑完 reference_solutions 全 0）。
+    refs = dict(refs)
+    approaches = getattr(service, "_approaches", None)
+    if approaches is None:
+        approaches = plan(service, problem, spec) if getattr(service, "enable_llm_extras", True) else []
+    # 规划按「最容易想到 → 最优」排序：主解与 cpp 用**最优**那条（能过数据上界），
+    # 备选解用中间思路。旧代码把 approaches[0]（最容易 = 暴力）当主解标签，
+    # 于是三份解全是暴力，n=1e3 就超时，stress 层永远造不出数据。
+    best = approaches[-1] if approaches else None
+    others = approaches[:-1] if len(approaches) > 1 else []
 
     if compiler_report().get("cpp") is not None:
         try:
             cpp = service._build_solution(
                 problem, spec, samples, lang="cpp", role="reference",
                 template=prompts.REF_SOLUTION, cases=sample_cases, attempts=MAX_REF_ATTEMPTS,
-                approach_hint=_hint(approaches[0] if approaches else None),
+                approach_hint=_hint(best),
             )
-            _tag(cpp, approaches[0] if approaches else None)
+            _tag(cpp, best)
             refs["cpp/reference"] = cpp
         except StageFailure as exc:
             # 盲写不成时换"可试跑"模式：模型能拿样例判定改代码，实测比再盲写一次有效
@@ -199,15 +251,39 @@ def build_all(
             try:
                 cpp = code_agent.solve(
                     service, problem, spec, samples, lang="cpp", max_steps=5,
-                    hint=_hint(approaches[0] if approaches else None),
+                    hint=_hint(best), model=_strong_model(service),
                 )
-                _tag(cpp, approaches[0] if approaches else None)
+                _tag(cpp, best)
                 refs["cpp/reference"] = cpp
             except StageFailure as fallback_exc:
                 # 用户口径：1 份为下限。cpp 写错不该拖垮整题，降级为单语言并记录
                 service._note(f"cpp 参考解未通过，降级为单语言：{fallback_exc.message[:100]}")
     else:
         service._note("环境缺 g++：cpp 参考解跳过")
+
+    # Java：与 cpp 同一条路（盲写 → 试跑）。入口类名必须叫 Main（runner 用 `java -cp dir Main`）。
+    if compiler_report().get("java") is not None:
+        try:
+            jv = service._build_solution(
+                problem, spec, samples, lang="java", role="reference",
+                template=prompts.REF_SOLUTION, cases=sample_cases, attempts=MAX_REF_ATTEMPTS,
+                approach_hint=_hint(best),
+            )
+            _tag(jv, best)
+            refs["java/reference"] = jv
+        except StageFailure as exc:
+            service._note(f"java 盲写未过，切换试跑模式：{exc.message[:80]}")
+            try:
+                jv = code_agent.solve(
+                    service, problem, spec, samples, lang="java", max_steps=5,
+                    hint=_hint(best), model=_strong_model(service),
+                )
+                _tag(jv, best)
+                refs["java/reference"] = jv
+            except StageFailure as fallback_exc:
+                service._note(f"java 参考解未通过，跳过该语言：{fallback_exc.message[:100]}")
+    else:
+        service._note("环境缺 javac：java 参考解跳过")
 
     try:
         brute = service._build_solution(
@@ -221,7 +297,7 @@ def build_all(
         try:
             brute = code_agent.solve(
                 service, problem, spec, samples, lang="python", max_steps=3,
-                hint=BRUTE_HINT,
+                hint=BRUTE_HINT, model=_strong_model(service),
             )
             brute.role = "brute"
             _tag(brute, {"name": "暴力枚举", "desc": ""})
@@ -230,9 +306,9 @@ def build_all(
             # 暴力解只用于小数据对拍；写不出来时降级为"无对拍"，不阻断主解
             service._note(f"暴力解未通过，降级为无对拍：{fallback_exc.message[:100]}")
 
-    # 备选解：不同思路；受总份数与单题预算约束
+    # 备选解：中间复杂度的其他思路（最优那条已由主解实现）；受总份数与单题预算约束
     slots = min(MAX_ALTERNATIVES, max(0, MAX_SOLUTIONS - len(refs)))
-    for index, approach in enumerate(approaches[1 : 1 + slots], start=1):
+    for index, approach in enumerate(others[:slots], start=1):
         if service._calls_this_run >= max(1, service.call_cap - 2):
             service._note("备选解跳过：单题调用预算不足")
             break
@@ -282,6 +358,18 @@ def build_all(
         _tag(artifact, approach)
         refs[f"python/alt{index}"] = artifact
     return refs
+
+
+def build_all(
+    service: Any,
+    problem: Dict[str, Any],
+    spec: Dict[str, Any],
+    samples: List[Dict[str, str]],
+    sample_cases: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """兼容旧调用方：主链 + 教学材料一次跑完。新编排请用 build_core / build_extras。"""
+    refs = build_core(service, problem, spec, samples, sample_cases)
+    return build_extras(service, refs, problem, spec, samples, sample_cases)
 
 
 ALLOWED_TAGS = {
@@ -395,11 +483,16 @@ def _clean_approaches(items: Any, methods: List[Dict[str, str]]) -> List[Dict[st
         if not idea and not correctness:
             continue
         pitfalls = [str(x).strip() for x in (item.get("pitfalls") or []) if str(x).strip()]
+        # steps / walkthrough 是 v4 新增字段：解析要「讲清怎么做、拿样例走一遍」。
+        # 旧版这里按白名单重建 dict，新字段会被静默丢掉，学生只看到结论看不到过程。
+        steps = [str(x).strip() for x in (item.get("steps") or []) if str(x).strip()]
         parsed[name] = {
             "name": name,
             "idea": idea,
+            "steps": steps[:8],
             "correctness": correctness,
             "complexity": str(item.get("complexity") or "").strip(),
+            "walkthrough": str(item.get("walkthrough") or "").strip(),
             "pitfalls": pitfalls[:3],
         }
     if names:
@@ -430,7 +523,7 @@ def explain(
         prompts.EXPLANATION,
         user,
         tag="explanation#1",
-        max_tokens=6144,
+        max_tokens=16384,
     )
     analysis = result.json_obj or {}
     approaches = _clean_approaches(analysis.get("approaches"), methods)

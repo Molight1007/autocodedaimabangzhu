@@ -26,9 +26,12 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Seque
 #: v7=problem_figures.after_text（插图锚点），
 #: v8=建模对话三表（problem_guides / tutor_sessions / tutor_turns，纯新增），
 #: v9=problem_layouts（PDF 原版题面页面切片，纯新增），
-#: v10=problems.repair_json + problem_figures.inner_text（题面/样例补全）。
+#: v10=problems.repair_json + problem_figures.inner_text（题面/样例补全），
+#: v11=prep_stage_artifacts（每步产物有效性账本，支持断点续跑；纯新增表），
+#: v12=banks + problems.bank_id（题库分类；唯一约束改为「库内唯一」，需重建表），
+#: v13=llm_calls.model（记实际调用的模型，换 pro 兜底后可对账）。
 #: 迁移全部幂等；版本号只用于记录升级历史，不参与业务判断。
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 13
 PRAGMA_BUSY_TIMEOUT_MS = 5000
 
 _SCHEMA_FILE = Path(__file__).resolve().parent / "schema.sql"
@@ -101,7 +104,13 @@ class Database:
         schema_sql = schema_file().read_text(encoding="utf-8")
         conn = self.connect()
         conn.executescript(schema_sql)
+        # 顺序不能反：先补齐老表缺的列（rebuild 时目标列才不会少），再按需重建 problems。
         self._migrate_columns(conn)
+        self._migrate_problems_bank(conn)
+        # 索引放在迁移之后：老库 problems 没有 bank_id 时，schema.sql 里建索引会当场报错。
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_problems_bank ON problems(bank_id, id DESC)"
+        )
         from datetime import datetime, timezone
 
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -131,9 +140,12 @@ class Database:
         "test_cases": (
             ("source", "TEXT NOT NULL DEFAULT 'generated'"),
         ),
-        # v3：prompt 版本可追溯（老库补列，不重建表；历史行留空串表示"未记录"）
+        # v3：prompt 版本可追溯；v13：每次调用实际用的模型（换 pro 兜底后能对账）。
+        # 历史行留空串表示"未记录"。注意只能有一个 "llm_calls" 键——字典后写的会覆盖
+        # 前面的，重复键会让新列静默补不上（改完必须真的 PRAGMA 验一遍）。
         "llm_calls": (
             ("prompt_hash", "TEXT NOT NULL DEFAULT ''"),
+            ("model", "TEXT NOT NULL DEFAULT ''"),
         ),
         # v4：提示按解法分组（空串=旧数据，UI 归到“基础解法”）
         "hints": (
@@ -181,6 +193,89 @@ class Database:
             for name in cls.ensure_columns(conn, table, columns):
                 added.append(f"{table}.{name}")
         return added
+
+    # ── v12：题库分类（problems 唯一约束从「全局唯一」改成「库内唯一」）─────────
+    # SQLite 不能直接改约束，只能重建表。官方 12 步做法：关外键 → 事务 → 建新表 →
+    # 搬数据 → 删旧表 → 改名 → 建索引 → 校验 → 提交 → 开外键。
+    # 子表的外键写的是 `REFERENCES problems(id)`，id 原样搬过去，改名后引用天然正确。
+    _PROBLEMS_REBUILD_DDL = """
+CREATE TABLE problems_rebuild (
+  id INTEGER PRIMARY KEY,
+  bank_id INTEGER NOT NULL DEFAULT 1,
+  title TEXT NOT NULL,
+  source TEXT,
+  source_id TEXT,
+  statement_md TEXT NOT NULL,
+  statement_key TEXT GENERATED ALWAYS AS (substr(statement_md, 1, 500)) STORED,
+  spec_json TEXT,
+  tags_json TEXT,
+  tier TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',
+  failed_stage TEXT,
+  lang_available TEXT,
+  analysis_json TEXT,
+  data_plan_json TEXT,
+  artifact_version INTEGER,
+  algorithm_tags TEXT,
+  repair_json TEXT,
+  created_at TEXT,
+  updated_at TEXT,
+  UNIQUE(bank_id, statement_key)
+)
+"""
+
+    @classmethod
+    def _migrate_problems_bank(cls, conn: sqlite3.Connection) -> bool:
+        """老库的 problems 没有 bank_id 时重建一次；已迁过的库什么都不做。"""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='problems'"
+        ).fetchone()
+        if row is None or "bank_id" in str(row[0] or ""):
+            return False
+        cls._rebuild_problems(conn)
+        return True
+
+    @classmethod
+    def _rebuild_problems(cls, conn: sqlite3.Connection) -> None:
+        # table_xinfo 的第 7 列 hidden：0=普通列，2/3=生成列（不能显式赋值）
+        def columns_of(table: str) -> List[str]:
+            rows = conn.execute(f"PRAGMA table_xinfo({_safe_identifier(table)})").fetchall()
+            return [_safe_identifier(r[1]) for r in rows if int(r[6]) == 0]
+
+        old_columns = columns_of("problems")
+        before = int(conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0])
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("DROP TABLE IF EXISTS problems_rebuild")
+                conn.execute(cls._PROBLEMS_REBUILD_DDL)
+                target = columns_of("problems_rebuild")
+                shared = [name for name in target if name in old_columns]
+                conn.execute(
+                    f"INSERT INTO problems_rebuild ({', '.join(shared)})"
+                    f" SELECT {', '.join(shared)} FROM problems"
+                )
+                after = int(conn.execute("SELECT COUNT(*) FROM problems_rebuild").fetchone()[0])
+                if after != before:
+                    raise RuntimeError(f"题库迁移行数不一致：{before} → {after}，已回滚")
+                # bank_id 不在共享列里（老表没有），由 DEFAULT 1 自动补齐
+                conn.execute("UPDATE problems_rebuild SET bank_id=1 WHERE bank_id IS NULL")
+                conn.execute("DROP TABLE problems")
+                conn.execute("ALTER TABLE problems_rebuild RENAME TO problems")
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ux_src ON problems(source, source_id)"
+                    " WHERE source_id IS NOT NULL"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_problems_bank ON problems(bank_id, id DESC)"
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
 
     # ── 基本操作（只收参数化 SQL）────────────────────────────────────────────
     def execute(self, sql: str, params: Sequence[Any] | Mapping[str, Any] = ()) -> sqlite3.Cursor:

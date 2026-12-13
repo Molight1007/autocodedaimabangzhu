@@ -641,6 +641,7 @@ def ingest_pdf_text(
     client: Any,
     source: str = SOURCE_NAME,
     path_label: str = "<pdf>",
+    bank_id: int = 1,
 ) -> PdfIngestResult:
     """文本已在内存时的入口（测试与 CLI 共用；无图，纯文本路径）。"""
     segments, warnings = segment_with_llm(client, text)
@@ -654,7 +655,8 @@ def ingest_pdf_text(
     if not sections:
         report.warnings.append("没有可入库的题目（全部被跳过或切题失败）")
         return PdfIngestResult(report=report, segments=segments, warnings=warnings, skipped=skipped)
-    ingest_sections(sections, db=db, source=source, path_label=path_label, report=report)
+    ingest_sections(sections, db=db, source=source, path_label=path_label, report=report,
+                    bank_id=bank_id)
     return PdfIngestResult(report=report, segments=segments, warnings=warnings, skipped=skipped)
 
 
@@ -666,6 +668,7 @@ def ingest_pdf_file(
     source: str = SOURCE_NAME,
     use_vision: bool = True,
     assets_root: Path | str | None = None,
+    bank_id: int = 1,
 ) -> PdfIngestResult:
     """整卷入口：一次打开 PDF，文本、页图、图块都从这里产出。
 
@@ -755,7 +758,8 @@ def ingest_pdf_file(
             layouts_total=0,
             page_images=len(page_images),
         )
-    ingest_sections(sections, db=db, source=source, path_label=str(file_path), report=report)
+    ingest_sections(sections, db=db, source=source, path_label=str(file_path), report=report,
+                    bank_id=bank_id)
     return PdfIngestResult(
         report=report,
         segments=segments,

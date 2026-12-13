@@ -52,6 +52,25 @@ class TestLayoutRepair(unittest.TestCase):
         inp, _, _ = sanitize_sample(text, "586\n")
         self.assertEqual(inp, text)
 
+    def test_sample_index_stripped_from_both_sides(self) -> None:
+        """「样例1 输入」的序号被抽成独立一行时，两侧要一起剥。
+
+        C 形阵的真实事故：输入 `1\n0 2`、输出 `1\n25`，输出侧剥了序号、
+        输入侧没剥，于是程序读到的第一个 token 是序号而不是 op —— 连正确的解
+        都会被判错，题永远生成不出来。
+        """
+        inp, out, notes = sanitize_sample("1\n0 2\n", "1\n25\n")
+        self.assertEqual(inp, "0 2\n")
+        self.assertEqual(out, "25\n")
+        self.assertIn("leading_index_stripped", notes)
+
+    def test_real_leading_number_kept(self) -> None:
+        """输入首行是真实数据（n=3）时不许剥：输出首行不是同一个数字。"""
+        inp, out, notes = sanitize_sample("3\n1 2 3\n", "6\n")
+        self.assertEqual(inp, "3\n1 2 3\n")
+        self.assertEqual(out, "6\n")
+        self.assertNotIn("leading_index_stripped", notes)
+
     def test_output_line_number_stripped_with_input(self) -> None:
         inp, out, notes = sanitize_sample("1\n4\n2\n1 2 3 4\n", "1\n10\n")
         self.assertEqual(inp, "4\n1 2 3 4\n")

@@ -115,6 +115,10 @@ def audit(
         (pid,),
     )]
     methods = _methods(refs)
+    # 注释写着「参考解 + 分层数据」，旧代码只查了后者：曾因增强链把主解删光
+    # 却静默通过数据门。离线档（strict=False）本就不产出参考解，放过。
+    if (strict or not full) and not any(int(row.get("verified") or 0) for row in refs):
+        issues.append("没有已验证的参考解")
     if full and strict and len(methods) < 2:
         issues.append(
             f"解法只有 {len(methods)} 种（要求 ≥2 种不同思路）"
@@ -130,8 +134,20 @@ def audit(
             and str(row.get("approach") or "").strip() in shown
             and int(row.get("verified") or 0)
         ]
-        want = min(len(py), MAX_METHODS) if strict else 0
-        got = sum(1 for row in py if _notes_ok(row.get("line_notes_json")))
+        # 口径必须与 `line_notes.generate` 一致：它按**解法名去重**后每名生成一份。
+        # 旧代码按 python 解法的条数算（备选解与暴力解同属「暴力枚举」会重复计数），
+        # 于是永远差 1~2 份、`teaching_complete` 永远 False、artifact_version 一直停在 0，
+        # 界面把已完成的题显示成「旧版」。
+        wanted_names = {
+            str(row.get("approach") or "").strip() for row in py
+        }
+        want = min(len(wanted_names), MAX_METHODS) if strict else 0
+        done_names = {
+            str(row.get("approach") or "").strip()
+            for row in py
+            if _notes_ok(row.get("line_notes_json"))
+        }
+        got = len(done_names & wanted_names) if want else 0
         if want and got < want:
             issues.append(f"逐行代码解析 {got}/{want} 份（其余仍是旧版整段讲解或未生成）")
 
@@ -178,9 +194,31 @@ def audit(
 
 
 def gate_stage(service: Any, problem_id: int):
-    """流水线的 ⑦ 产物门：不合格抛 StageFailure（由 `_run_stage` 记档并触发出题回滚）。"""
+    """流水线的最后一道门：按「这一轮实际产出了什么」选验收档位。
+
+    主链（造数据）跑完、教学材料还没补齐时，按数据门验收即可——教学材料是
+    可选增强链，不该把已经算好的测试数据拖回 failed。只有库里的产物审计确认
+    教学材料全齐（`service.teaching_complete`），才按 full 档严格要求。
+    离线模式（strict=False）保持原口径，它的返回文案带「离线模式」供 UI 识别。
+    """
     strict = bool(getattr(service, "enable_llm_extras", True))
     profile = str(getattr(service, "gate_profile", "full") or "full")
+    teaching_complete = bool(getattr(service, "teaching_complete", False))
+    if not teaching_complete:
+        # 教学材料没补齐（或压根没生成）：只按数据门验收。
+        # 不能用 full 档——它会因为「缺 L1 提示 / 缺逐行解析」把已经算好的
+        # 测试数据判成整题失败，正好是用户要修的「教学材料拖垮数据主链」。
+        # 离线模式仍返回带「离线模式」的文案，供 UI 与既有口径识别。
+        issues = audit(service.store, int(problem_id), strict=strict, profile="data")
+        if issues:
+            raise StageFailure(
+                STAGE_ARTIFACTS,
+                "产物未达到数据门：" + "；".join(issues),
+                detail="；".join(issues),
+            )
+        if not strict:
+            return None, "离线模式：仅校验参考解与分层数据（不生成逐行解析与题解，不盖 v4 版本号）"
+        return None, "数据门通过：参考解已验证，分层数据齐全（教学材料待补）"
     issues = audit(service.store, int(problem_id), strict=strict, profile=profile)
     if issues:
         raise StageFailure(

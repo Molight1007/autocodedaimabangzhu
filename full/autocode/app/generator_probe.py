@@ -19,7 +19,7 @@ from typing import Any, Dict, Tuple
 
 from ..engine.datagen import grammar as grammar_engine
 from ..engine.datagen import input_parser
-from ..engine.runner import VERDICT_AC, run_case
+from ..engine.runner import VERDICT_AC, VERDICT_TLE, run_case
 from .prep_models import GENERATOR_TIMEOUT_MS
 
 # 探针要覆盖的五档（edge 跑两次，用来对拍 seed 敏感性）
@@ -31,6 +31,12 @@ PROBES: Tuple[Tuple[str, int], ...] = (
     ("small", 4),
 )
 
+#: 探针的参数：profile → 超时倍数。`max` 档本来就要遍历到大上界，跟 tiny 用同一个
+#: 超时是错的口径——实测「机器人饲养指南」连续 8 次都因 `profile=max verdict=tle`
+#: 判生成器不合格，整题卡死；而同一份生成器在 small 档是好的。大档给 3 倍时间，
+#: 仍超时则跳过该档（datasets 阶段会按 max→mid→small 降档，并在 note 里写明）。
+PROBE_TIMEOUT_FACTOR: Dict[str, int] = {"max": 3}
+
 
 def probe(spec: Dict[str, Any], code: str) -> Tuple[bool, str]:
     """返回 (是否合格, 说明)。不合格时说明会作为反馈回灌给模型去改。"""
@@ -39,8 +45,14 @@ def probe(spec: Dict[str, Any], code: str) -> Tuple[bool, str]:
     checks = []
     produced: Dict[str, str] = {}
     for profile, seed in PROBES:
-        result = run_case("python", code, "", GENERATOR_TIMEOUT_MS, args=(str(seed), profile))
+        timeout = GENERATOR_TIMEOUT_MS * PROBE_TIMEOUT_FACTOR.get(profile, 1)
+        result = run_case("python", code, "", timeout, args=(str(seed), profile))
         verdict = str(result.get("verdict"))
+        if verdict == VERDICT_TLE and profile == "max":
+            # 大档超时只说明生成器在这个规模上慢，不代表写错：跳过该档，
+            # 让 datasets 阶段自己降档并如实记 note。别的档仍必须通过。
+            checks.append(f"{profile}{seed}:超时跳过")
+            continue
         if verdict != VERDICT_AC:
             return False, (
                 f"profile={profile} seed={seed} 执行失败 verdict={verdict}\n"

@@ -36,13 +36,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
-from .compilers import compile_cpp, probe_compiler
+from .compilers import compile_cpp, compile_java, probe_compiler
 from .proc import ProcResult, RunnerEnvError, python_executable, run_process
 
 LANG_PYTHON = "python"
 LANG_CPP = "cpp"
 LANG_C = "c"
-SUPPORTED_LANGS: tuple[str, ...] = (LANG_PYTHON, LANG_CPP, LANG_C)
+LANG_JAVA = "java"
+SUPPORTED_LANGS: tuple[str, ...] = (LANG_PYTHON, LANG_CPP, LANG_C, LANG_JAVA)
 
 VERDICT_AC = "ac"
 VERDICT_RE = "re"
@@ -50,8 +51,14 @@ VERDICT_TLE = "tle"
 VERDICT_CE = "ce"
 VERDICT_SYSTEM_ERROR = "system_error"
 
-_SOURCE_SUFFIX = {LANG_PYTHON: ".py", LANG_CPP: ".cpp", LANG_C: ".c"}
+_SOURCE_SUFFIX = {LANG_PYTHON: ".py", LANG_CPP: ".cpp", LANG_C: ".c", LANG_JAVA: ".java"}
 _EXE_SUFFIX = ".exe"
+#: Java 入口类名固定用 Main：run_prepared 用 `java -cp <dir> Main` 启动，
+#: 类名一变就找不到主类。提示词里也写死了这一点。
+JAVA_MAIN_CLASS = "Main"
+#: Java 默认栈只有 512KB~1MB，深递归的题会直接 StackOverflowError。
+#: 给到 64MB，与 C++ 侧「线程栈默认 1MB」的已知局限对应，都是宽松口径。
+JAVA_STACK_FLAG = "-Xss64m"
 
 # 运行期线程栈：Windows 默认 1MB，深递归题在 6.3.0 上会栈溢出。
 # 不改线程栈（需要链接期 -Wl,--stack），交给题目自身约束，文档记为已知局限。
@@ -165,6 +172,23 @@ def prepare_program(
         program.script_path = script
         return program
 
+    if lang == LANG_JAVA:
+        # 源文件名必须与 public class 名一致：固定 Main.java / Main
+        src_path = dir_path / f"{JAVA_MAIN_CLASS}.java"
+        src_path.write_text(src, encoding="utf-8")
+        started = time.perf_counter()
+        compiled = compile_java(src_path, dir_path, timeout_ms=compile_timeout_ms)
+        program.compile_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        program.compile_output = compiled.stderr or compiled.stdout
+        class_file = dir_path / f"{JAVA_MAIN_CLASS}.class"
+        if compiled.rc != 0 or compiled.timed_out or not class_file.exists():
+            program.ok = False
+            program.error = "compiler_timeout" if compiled.timed_out else "compile_error"
+            return program
+        # class 目录就是工作目录，运行期 `-cp` 指它
+        program.exe_path = dir_path
+        return program
+
     family = "g++" if lang == LANG_CPP else "gcc"
     if probe_compiler(family) is None:
         raise RunnerEnvError(f"环境缺少编译器 {family}，请在设置中安装或指定 AUTOCODE_CPP_COMPILER")
@@ -207,6 +231,11 @@ def run_prepared(
         if program.script_path is None:
             raise RunnerEnvError("PreparedProgram 缺少 script_path")
         argv = [python_executable(), "-X", "utf8", str(program.script_path), *args]
+    elif program.lang == LANG_JAVA:
+        if program.exe_path is None:
+            raise RunnerEnvError("PreparedProgram 缺少 class 目录")
+        # JVM 启动比原生二进制慢，时间上限由调用方给的 timeout_ms 决定（与 C++ 同口径）
+        argv = ["java", JAVA_STACK_FLAG, "-cp", str(program.exe_path), JAVA_MAIN_CLASS, *args]
     else:
         if program.exe_path is None:
             raise RunnerEnvError("PreparedProgram 缺少 exe_path")

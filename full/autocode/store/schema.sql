@@ -6,13 +6,34 @@
 --   * 所有写入走参数化 SQL，禁止字符串拼值。
 -- 幂等：全部 CREATE ... IF NOT EXISTS，可重复 executescript。
 
+-- ── 题库（v12）────────────────────────────────────────────────────────────
+-- 一个库一组题目。两类：
+--   temp      —— 默认题库：所有登录账号可增删，最多 AUTOCODE_BANK_CAP（默认 100）道；
+--   permanent —— 永久库：只有管理员可增删，不限数量，任何操作都不自动删题。
+-- 权限判定只在服务端做（见 app/banks.can_manage），前端置灰按钮只是提示。
+CREATE TABLE IF NOT EXISTS banks (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL DEFAULT 'temp',                      -- temp / permanent
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- 默认题库必须存在：老库的题在迁移时全部回填 bank_id=1。
+-- ON CONFLICT 不带目标：id 或 name 撞上都不报错（幂等，每次启动都会执行）。
+INSERT INTO banks(id, name, kind, created_by, created_at)
+VALUES(1, '默认题库', 'temp', '', strftime('%Y-%m-%dT%H:%M:%S+00:00','now'))
+ON CONFLICT DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS problems (
   id INTEGER PRIMARY KEY,
+  bank_id INTEGER NOT NULL DEFAULT 1,                     -- 所属题库；1 = 默认题库
   title TEXT NOT NULL,
   source TEXT,
   source_id TEXT,
   statement_md TEXT NOT NULL,
-  -- 手工导入去重：NULL 索引拦不住，故用 STORED 生成列 + UNIQUE
+  -- 手工导入去重：NULL 索引拦不住，故用 STORED 生成列 + UNIQUE。
+  -- 唯一性按「库内」算：同一道题可以在默认题库和永久库各存一份。
   statement_key TEXT GENERATED ALWAYS AS (substr(statement_md, 1, 500)) STORED,
   spec_json TEXT,
   tags_json TEXT,
@@ -27,8 +48,10 @@ CREATE TABLE IF NOT EXISTS problems (
   repair_json TEXT,                                       -- 题面/样例补全结果（图内规则 + 修正后的样例 + 依据）
   created_at TEXT,
   updated_at TEXT,
-  UNIQUE(statement_key)
+  UNIQUE(bank_id, statement_key)
 );
+-- 注：problems 的 (bank_id, id DESC) 索引由 store/db.py 在迁移之后统一创建。
+-- 不能写在这里：老库的 problems 还没有 bank_id 列，executescript 会当场报错。
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_src
   ON problems(source, source_id) WHERE source_id IS NOT NULL;
@@ -160,6 +183,23 @@ CREATE TABLE IF NOT EXISTS problem_stage_runs (
   output_ref TEXT
 );
 
+-- 每步产物的「有效性账本」：断点续跑只认这里 status='ok' 且指纹匹配的行。
+-- 不存产物正文（正文在 generators / reference_solutions / test_cases 等各自的表里），
+-- 只存「这一步在什么输入下做成功了」，避免同一份内容在两个地方各写一遍后不同步。
+-- source_hash 变了（题面/样例/spec 改动）⇒ 这一步自动过期，重跑会真正重算。
+CREATE TABLE IF NOT EXISTS prep_stage_artifacts (
+  problem_id INTEGER NOT NULL,
+  stage TEXT NOT NULL,
+  source_hash TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'failed',   -- ok / failed
+  detail TEXT NOT NULL DEFAULT '',
+  error_text TEXT NOT NULL DEFAULT '',
+  created_at TEXT,
+  updated_at TEXT,
+  PRIMARY KEY(problem_id, stage),
+  FOREIGN KEY(problem_id) REFERENCES problems(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS problem_progress (
   problem_id INTEGER PRIMARY KEY,
   unlocked_hint_level INTEGER DEFAULT 0,
@@ -201,6 +241,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   elapsed_ms REAL NOT NULL DEFAULT 0,
   tag TEXT,
   prompt_hash TEXT NOT NULL DEFAULT '',                    -- 模板指纹（sha256 前 16 位），老库走 ensure_columns 补列
+  model TEXT NOT NULL DEFAULT '',                          -- 实际调用的模型名（v13：换 pro 兜底后可对账）
   created_at TEXT,
   FOREIGN KEY(problem_id) REFERENCES problems(id) ON DELETE CASCADE
 );

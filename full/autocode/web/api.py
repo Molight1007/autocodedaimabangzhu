@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -30,8 +31,13 @@ from ..app import jobs
 from ..app.prep_models import ARTIFACT_VERSION
 from ..app.prep_store import PrepStore
 from ..app.quality import score_problem
+from .api_banks import create_bank, list_banks, move_problem_bank  # noqa: F401 - re-export
 from .api_layers import layer_previews
 from .api_repair import repair_detail
+# 导入与批量入口拆到独立模块（R4 行数门禁）；这里 re-export，__all__ 与路由不变。
+from .api_import import (
+    import_problem, import_batch, split_batch_text, start_generate_batch,
+)
 from ..llm.client import DEFAULT_MODEL, LlmConfigError, load_config
 from ..llm.settings import effective as saved_settings
 from ..llm.settings import update_fields
@@ -99,6 +105,9 @@ def _display_assets(problem_id: int):
 __all__ = [
     "overview",
     "problem_list",
+    "list_banks",
+    "create_bank",
+    "move_problem_bank",
     "problem_detail",
     "problem_quality",
     "quality",
@@ -109,6 +118,7 @@ __all__ = [
     "import_pdf",
     "import_batch",
     "start_generate",
+    "start_generate_batch",
     "job_status",
     "ensure_job_scheduler",
     "run_student_code",
@@ -118,6 +128,7 @@ __all__ = [
     "export_problem",
     "list_exports",
     "delete_problem",
+    "set_reference_solution",
     "tutor_problems",
     "tutor_guide",
     "tutor_generate_guide",
@@ -155,16 +166,34 @@ def _now() -> str:
 
 
 # ── 概览 / 列表 / 详情 ──────────────────────────────────────────────────────
-def overview() -> Dict[str, Any]:
+def overview(bank_id: int = 0) -> Dict[str, Any]:
+    """概览统计。`bank_id=0` 表示全库；传具体 id 时只统计该题库。
+
+    切到空的永久库时，统计卡片若仍显示全库的「8/22」会让人以为切库没生效，
+    所以四个数字（题、用例、解法、token）都按库算，与列表口径一致。
+    """
+    key = int(bank_id or 0)
+    where = "" if not key else " WHERE p.bank_id=?"
+    params: tuple = () if not key else (key,)
     problems = _rows(
-        "SELECT id, title, status, failed_stage, tier, tags_json, algorithm_tags, analysis_json"
-        " FROM problems"
+        "SELECT p.id, p.title, p.status, p.failed_stage, p.tier, p.tags_json, p.algorithm_tags,"
+        " p.analysis_json FROM problems p" + where,
+        params,
     )
+    ids = [int(p["id"]) for p in problems]
     total = len(problems)
     prepared = sum(1 for p in problems if p["status"] == "prepared")
-    cases = _one("SELECT COUNT(*) AS n FROM test_cases")["n"]
-    solutions = _one("SELECT COUNT(*) AS n FROM reference_solutions")["n"]
-    hints = _one("SELECT COUNT(*) AS n FROM hints WHERE is_active=1")["n"]
+    if not ids:
+        cases = solutions = hints = 0
+    else:
+        marks = ",".join("?" * len(ids))
+        cases = _one(f"SELECT COUNT(*) AS n FROM test_cases WHERE problem_id IN ({marks})", tuple(ids))["n"]
+        solutions = _one(
+            f"SELECT COUNT(*) AS n FROM reference_solutions WHERE problem_id IN ({marks})", tuple(ids)
+        )["n"]
+        hints = _one(
+            f"SELECT COUNT(*) AS n FROM hints WHERE is_active=1 AND problem_id IN ({marks})", tuple(ids)
+        )["n"]
     injections = sum(1 for p in problems if (_jsonable(p["tags_json"]) or {}).get("injection_tokens"))
 
     def _tags(row):
@@ -180,7 +209,15 @@ def overview() -> Dict[str, Any]:
         "SELECT stage, COUNT(*) AS calls, SUM(total_tokens) AS tokens"
         " FROM llm_calls GROUP BY stage ORDER BY tokens DESC"
     )
-    tokens = _one("SELECT COALESCE(SUM(total_tokens),0) AS n FROM llm_calls")["n"]
+    tokens = (
+        _one(
+            "SELECT COALESCE(SUM(total_tokens),0) AS n FROM llm_calls WHERE problem_id IN ("
+            + ",".join("?" * len(ids)) + ")",
+            tuple(ids),
+        )["n"]
+        if ids
+        else 0
+    )
     return {
         "problems": {"total": total, "prepared": prepared, "failed": total - prepared},
         "cases": cases,
@@ -202,9 +239,12 @@ def _row_repair_flag(raw: Any) -> str:
     return repair_flag(_jsonable(raw))
 
 
-def problem_list() -> List[Dict[str, Any]]:
+def problem_list(bank_id: int = 0) -> List[Dict[str, Any]]:
+    """题库列表。`bank_id=0` 表示全部题库（概览页用），否则只列该库的题。"""
+    where = "" if not int(bank_id or 0) else " WHERE p.bank_id=?"
+    params: tuple = () if not where else (int(bank_id),)
     rows = _rows(
-        "SELECT p.id, p.title, p.status, p.failed_stage, p.tier, p.tags_json, p.algorithm_tags,"
+        "SELECT p.id, p.bank_id, p.title, p.status, p.failed_stage, p.tier, p.tags_json, p.algorithm_tags,"
         " IFNULL(p.artifact_version, 0) AS artifact_version,"
         " (SELECT COUNT(*) FROM test_cases c WHERE c.problem_id=p.id) AS cases,"
         " (SELECT COUNT(*) FROM reference_solutions s WHERE s.problem_id=p.id) AS sols,"
@@ -213,7 +253,8 @@ def problem_list() -> List[Dict[str, Any]]:
         " (SELECT j.status FROM generation_jobs j WHERE j.problem_id=p.id"
         "  ORDER BY j.id DESC LIMIT 1) AS job_status,"
         " p.repair_json"
-        " FROM problems p ORDER BY p.id"
+        f" FROM problems p{where} ORDER BY p.id",
+        params,
     )
     out: List[Dict[str, Any]] = []
     for row in rows:
@@ -223,6 +264,7 @@ def problem_list() -> List[Dict[str, Any]]:
         out.append(
             {
                 "id": row["id"],
+                "bank_id": int(row["bank_id"] or 1),
                 "title": row["title"],
                 "status": row["status"],
                 "failed_stage": row["failed_stage"],
@@ -244,10 +286,17 @@ def problem_list() -> List[Dict[str, Any]]:
 
 
 def problem_detail(pid: int) -> Dict[str, Any]:
-    """题目详情；`quality` 字段是 §4.1 的完整评分结构。"""
+    """题目详情；`quality` 字段是 §4.1 的完整评分结构。
+
+    附带所属题库名与类型：从永久库点进来的题，标题旁要能看出归属，
+    否则同一个题号在两库里长得一样。
+    """
     problem = _one("SELECT * FROM problems WHERE id=?", (pid,))
     if not problem:
         raise KeyError(pid)
+    from ..app import banks
+
+    bank = banks.get(get_db(), problem["bank_id"] if "bank_id" in problem.keys() else 1)
     spec = _jsonable(problem["spec_json"]) or {}
     tags = _jsonable(problem["tags_json"]) or {}
     layers = _rows(
@@ -294,6 +343,9 @@ def problem_detail(pid: int) -> Dict[str, Any]:
     return {
         "id": problem["id"],
         "title": problem["title"],
+        "bank_id": int(bank["id"]) if bank else 1,
+        "bank_name": str(bank["name"]) if bank else "默认题库",
+        "bank_kind": str(bank["kind"]) if bank else "temp",
         "status": problem["status"],
         "failed_stage": problem["failed_stage"],
         "artifact_version": int(problem["artifact_version"] or 0),
@@ -368,6 +420,9 @@ def problem_detail(pid: int) -> Dict[str, Any]:
         "similar": [dict(s) for s in similar],
         "injection_tokens": tags.get("injection_tokens") or [],
         "tags": algorithm_tags if isinstance(algorithm_tags, list) else [],
+        # 每步产物的有效性账本：界面要能看见「哪一步成功 / 哪一步没补齐 / 卡在哪」，
+        # 而不是只显示一个笼统的「已就绪」把问题盖住。
+        "stages": PrepStore(get_db()).stage_summary(pid),
     }
 
 
@@ -471,36 +526,6 @@ def _filter_latest_hint_batch(rows: List[Any]) -> List[Any]:
     return rows
 
 
-def import_problem(payload: Dict[str, Any]) -> Dict[str, Any]:
-    from ..app.ingest_csp import parse_samples
-
-    title = str(payload.get("title") or "").strip()
-    statement = str(payload.get("statement") or "").strip()
-    languages = [str(x) for x in (payload.get("languages") or []) if str(x) in ("c", "cpp", "python")]
-    if not title or not statement:
-        return {"error": "标题和题面都不能为空"}
-    parsed, _external, _warnings = parse_samples(statement.splitlines())
-    samples = [
-        {"input": item.input_text, "output": item.output_text}
-        for item in parsed
-        if item.input_text and item.output_text
-    ]
-    spec_json = json.dumps({"samples": samples}, ensure_ascii=False)
-    now = _now()
-    try:
-        with get_db().transaction() as conn:
-            cursor = conn.execute(
-                "INSERT INTO problems(title, source, statement_md, spec_json, lang_available, status,"
-                " created_at, updated_at) VALUES(?, '用户导入', ?, ?, ?, 'draft', ?, ?)",
-                (title, statement, spec_json, json.dumps(languages or ["cpp", "c", "python"]), now, now),
-            )
-            pid = cursor.lastrowid
-    except sqlite3.IntegrityError:
-        # 题面去重键（statement_key，前 500 字）或 (source, source_id) 撞车
-        return {"error": "题面或标题重复"}
-    return {"id": pid, "samples": len(samples)}
-
-
 def import_pdf(payload: Dict[str, Any]) -> Dict[str, Any]:
     """整卷 PDF → LLM 标边界 → 原文切片入库（样例仍由代码从原文抽取）。"""
     from ..app.ingest_pdf import ingest_pdf_file
@@ -521,81 +546,29 @@ def import_pdf(payload: Dict[str, Any]) -> Dict[str, Any]:
     # use_vision 默认开：把页图一并发给模型，图块归属由模型判断、坐标仍由代码算。
     # 传 false 可退回旧行为（只发文本），用于纯文本模型或排障。
     use_vision = bool(payload.get("use_vision", True))
-    result = ingest_pdf_file(file_path, db=get_db(), client=client, use_vision=use_vision)
-    return result.to_dict()
+    db = get_db()
+    role = str(payload.get("_role") or "admin")
+    try:
+        from ..app import banks as _banks
 
+        bank_id = int(payload.get("bank_id") or _banks.DEFAULT_ID)
+    except (TypeError, ValueError):
+        return {"error": "目标题库无效"}
+    from ..app import banks as _banks
 
-def split_batch_text(text: str) -> List[Dict[str, Any]]:
-    """按单独一行 `---` 分块；每块第一行标题，其余题面（契约 §4.5）。
+    allowed = _banks.resolve(db, bank_id, role)
+    if not allowed.get("ok"):
+        return {"error": allowed.get("error") or "没有权限写入该题库", "code": allowed.get("code")}
+    result = ingest_pdf_file(
+        file_path, db=db, client=client, use_vision=use_vision, bank_id=bank_id
+    )
+    from ..app import problems_admin
 
-    `index` 是**原始块序号**（0 基，含中间的空块位置），用于把失败原因准确回给调用方；
-    只带标题没有题面的块**保留**在结果里（`statement==""`），由 `import_batch` 记进 failed，
-    不允许静默丢弃。完全空白的块（连标题都没有）才忽略。
-    """
-    raw_blocks: List[List[str]] = []
-    current: List[str] = []
-    for line in str(text or "").replace("\r\n", "\n").split("\n"):
-        if line.strip() == "---":
-            raw_blocks.append(current)
-            current = []
-            continue
-        current.append(line)
-    raw_blocks.append(current)
-
-    blocks: List[Dict[str, Any]] = []
-    for index, lines in enumerate(raw_blocks):
-        body = list(lines)
-        while body and not body[0].strip():
-            body.pop(0)
-        while body and not body[-1].strip():
-            body.pop()
-        if not body:
-            continue
-        title = body[0].strip().lstrip("#").strip()
-        if not title:
-            continue
-        blocks.append(
-            {"index": index, "title": title, "statement": "\n".join(body[1:]).strip()}
-        )
-    return blocks
-
-
-def import_batch(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """批量导入：逐块复用 `import_problem`，**单块失败不中断、不 500**（B3）。
-
-    每块独立 try/except（数据库唯一约束、参数错误、其它异常都不许穿透），
-    失败一律进 `failed:[{index,title,error}]`，`index` 是原始块序号。
-    """
-    blocks = split_batch_text(str(payload.get("text") or ""))
-    if not blocks:
-        return {"error": "没有可导入的题目（按单独一行 --- 分块）"}
-    languages = list(payload.get("languages") or [])
-    imported: List[Dict[str, Any]] = []
-    failed: List[Dict[str, Any]] = []
-    for block in blocks:
-        index = int(block.get("index", 0))
-        title = str(block.get("title") or "")
-        if not str(block.get("statement") or "").strip():
-            failed.append({"index": index, "title": title, "error": "题面为空"})
-            continue
-        try:
-            result = import_problem(
-                {"title": title, "statement": block["statement"], "languages": languages}
-            )
-        except sqlite3.IntegrityError as exc:
-            failed.append({"index": index, "title": title, "error": f"题面或标题重复：{exc}"})
-            continue
-        except (ValueError, TypeError) as exc:
-            failed.append({"index": index, "title": title, "error": f"参数错误：{exc}"})
-            continue
-        except Exception as exc:  # noqa: BLE001 - 单块异常绝不能拖垮整批
-            failed.append({"index": index, "title": title, "error": f"{type(exc).__name__}: {exc}"})
-            continue
-        if result.get("error"):
-            failed.append({"index": index, "title": title, "error": result["error"]})
-        else:
-            imported.append({"id": result["id"], "title": title, "samples": result["samples"]})
-    return {"imported": imported, "failed": failed}
+    out = result.to_dict()
+    trimmed = problems_admin.trim_to_cap(bank_id, db=db)
+    if trimmed:
+        out["trimmed"] = trimmed
+    return out
 
 
 # ── 生成任务（持久化）────────────────────────────────────────────────────────
@@ -631,11 +604,27 @@ def ensure_job_scheduler() -> None:
     jobs.ensure_scheduler(db, root=root, log_dir=_debug_log_dir())
 
 
-def delete_problem(pid: int) -> Dict[str, Any]:
-    """删除整题（级联清单见 `app/problems_admin.py`）。"""
+def delete_problem(pid: int, role: str = "admin") -> Dict[str, Any]:
+    """删除整题（级联清单见 `app/problems_admin.py`）。永久库只有管理员能删。"""
     from ..app import problems_admin
 
-    return problems_admin.delete_problem(int(pid), db=get_db())
+    return problems_admin.delete_problem(int(pid), db=get_db(), role=role)
+
+
+def set_reference_solution(pid: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """人工补参考解：过题面全部样例才落库，之后照常生成数据。
+
+    用于模型写不出解的难题。不调 LLM，返回的 samples_passed 就是实际跑过的样例数。
+    """
+    from ..app import problems_admin
+
+    return problems_admin.set_reference(
+        int(pid),
+        str(payload.get("code") or ""),
+        lang=str(payload.get("lang") or "python"),
+        approach=str(payload.get("approach") or ""),
+        db=get_db(),
+    )
 
 
 def _debug_log_dir() -> Path:
@@ -671,7 +660,7 @@ def run_student_code(payload: Dict[str, Any]) -> Dict[str, Any]:
     pid = int(payload.get("problem_id") or 0)
     lang = str(payload.get("lang") or "")
     code = str(payload.get("code") or "")
-    if lang not in ("c", "cpp", "python"):
+    if lang not in ("c", "cpp", "python", "java"):
         return {"error": f"不支持的语言：{lang}"}
     if not code.strip() or len(code) > 30000:
         return {"error": "代码为空或超过 30000 字符"}

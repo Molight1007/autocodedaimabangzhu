@@ -213,9 +213,19 @@ class Handler(BaseHTTPRequestHandler):
                     200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8"
                 )
             if path == "/api/overview":
-                return self._json(api.overview())
+                query = parse_qs(urlparse(self.path).query)
+                raw_bank = (query.get("bank") or [""])[0]
+                return self._json(
+                    api.overview(int(raw_bank) if str(raw_bank).isdigit() else 0)
+                )
             if path == "/api/problems":
-                return self._json(api.problem_list())
+                query = parse_qs(urlparse(self.path).query)
+                raw_bank = (query.get("bank") or [""])[0]
+                return self._json(
+                    api.problem_list(int(raw_bank) if str(raw_bank).isdigit() else 0)
+                )
+            if path == "/api/banks":
+                return self._json(api.list_banks(auth.role_of(self)))
             if path == "/api/quality":
                 return self._json(api.quality())
             if path == "/api/settings":
@@ -318,18 +328,26 @@ class Handler(BaseHTTPRequestHandler):
                 _HEAVY_SLOTS.release()
 
     def _handle_login(self) -> None:
-        """校验账号密码 → Set-Cookie 会话令牌（14 天，HttpOnly）。"""
+        """校验账号密码 → Set-Cookie 带身份的会话（14 天，HttpOnly）。
+
+        cookie 值不是所有人共用一个令牌，而是「用户名|签名」：服务端据此知道
+        当前是谁、什么角色，题库权限才有依据。旧 cookie（纯令牌）也认。
+        """
         payload = self._read_payload()
+        user = str((payload or {}).get("user") or "").strip() if isinstance(payload, dict) else ""
         if not isinstance(payload, dict) or not auth.verify(
-            str(payload.get("user") or ""), str(payload.get("password") or "")
+            user, str(payload.get("password") or "")
         ):
             return self._json({"error": "账号或密码不对"}, 401)
-        body = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
+        role = auth._credentials().get(user, ("", auth.ROLE_ADMIN))[1]
+        body = json.dumps(
+            {"ok": True, "user": user, "role": role}, ensure_ascii=False
+        ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header(
             "Set-Cookie",
-            f"{auth.COOKIE_NAME}={auth.token_value()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600",
+            f"{auth.COOKIE_NAME}={auth.issue(user)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600",
         )
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -385,6 +403,11 @@ class Handler(BaseHTTPRequestHandler):
                 _HEAVY_SLOTS.release()
 
     def _dispatch_post(self, path: str, body: dict) -> None:
+        # 身份注入：业务层靠 `_role` 判题库权限，靠 `_user` 记「谁建的库」。
+        # 未启用登录（本机）时 identity() 返回管理员，与升级前行为一致。
+        current_user, current_role = auth.identity(self)
+        body["_role"] = current_role
+        body["_user"] = current_user
         if path == "/api/run":
             return self._json(api.run_student_code(body))
         if path == "/api/diagnose":
@@ -393,6 +416,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._result(api.generate_adversarial(body))
         if path == "/api/generate":
             return self._result(api.start_generate(body))
+        if path == "/api/generate/batch":
+            return self._result(api.start_generate_batch(body))
         if path == "/api/import":
             return self._result(api.import_problem(body))
         if path == "/api/import/pdf":
@@ -425,7 +450,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._result(api.ta_clear({**body, "problem_id": pid}))
         if path.startswith("/api/problems/") and path.endswith("/delete"):
             pid = int([item for item in path.split("/") if item][2])
-            return self._result(api.delete_problem(pid))
+            return self._result(api.delete_problem(pid, body.get("_role") or "admin"))
+        if path.startswith("/api/problems/") and path.endswith("/solution"):
+            pid = int([item for item in path.split("/") if item][2])
+            return self._result(api.set_reference_solution(pid, body))
+        if path == "/api/banks":
+            return self._json(api.create_bank(body))
+        if path == "/api/banks/move":
+            return self._json(api.move_problem_bank(body))
         return self._json({"error": "not found"}, 404)
 
     def _result(self, payload: dict) -> None:

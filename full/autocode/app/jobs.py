@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .prep_models import DEFAULT_JOB_BUDGET
+
 STALE_JOB_HOURS = 2
 
 # 正在运行的生成子进程（problem_id → Popen）；DB 里的 generation_jobs 是持久化记录
@@ -253,7 +255,7 @@ def dispatch(db: Any, *, root: Path, log_dir: Path) -> bool:
         return _spawn(
             db,
             problem_id=int(row["problem_id"]),
-            budget=int(row["budget"] or 30),
+            budget=int(row["budget"] or DEFAULT_JOB_BUDGET),
             job_id=int(row["id"]),
             root=root,
             log_dir=log_dir,
@@ -361,7 +363,7 @@ def start_generate(
     if not _one(db, "SELECT id FROM problems WHERE id=?", (problem_id,)):
         return {"error": "题目不存在"}
 
-    budget = int(payload.get("budget") or 30)
+    budget = int(payload.get("budget") or DEFAULT_JOB_BUDGET)
     # 查重与入队同一把锁：两个页签同时点同一道题，否则会各插一条排队记录
     with _DISPATCH_LOCK:
         _reconcile_all(db)

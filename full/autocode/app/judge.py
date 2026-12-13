@@ -37,6 +37,9 @@ LANG_ALIASES = {
     "c++": LANG_CPP,
     "cc": LANG_CPP,
     "c": "c",
+    # 模型常把 Java 围栏写成 java / jav / Java；统一映射到 runner 的语言名
+    "java": "java",
+    "jav": "java",
 }
 # CRLF 兼容：模型/中间件常把围栏结束符写成 \r\n，旧的 `\n` 会让 lang 变成
 # "python\r" 从而匹配不到目标语言，退化成取任意围栏甚至把整段回复当代码。
@@ -106,6 +109,10 @@ class BatchResult:
     compile_error: str = ""
     max_elapsed_ms: float = 0.0
     total_elapsed_ms: float = 0.0
+    #: 整批预算用尽后没跑的用例数。参考解在超上界数据上必然 TLE，逐条等满
+    #: 超时会把单题拖到几十分钟（真实事故：7 条 × 2 解 × 10s = 450 秒）；
+    #: 跳过的条数如实带回上层记 note，不静默当成功。
+    skipped: int = 0
 
     @property
     def all_accepted(self) -> bool:
@@ -157,7 +164,10 @@ def extract_code(text: str, lang: str = LANG_PYTHON) -> str:
             return body.strip("\n")
     if blocks:
         return blocks[0][1].strip("\n")
-    return raw.strip()
+    # 不能用 strip()：它会把「改动片段」首行的缩进抹掉，完整性门就看不出是片段。
+    # 模型交片段时常常不带围栏，正好走这条路径（历史事故 NameError: name 'rng' is not defined）。
+    # 只去首尾换行，保留缩进证据；正常完整程序首行不缩进，结果不变。
+    return raw.strip("\n")
 
 
 def generator_integrity_issue(code: str) -> Optional[str]:
@@ -190,6 +200,57 @@ def generator_integrity_issue(code: str) -> Optional[str]:
     return None
 
 
+#: 模型只交"改动片段"时最常留下的字样。命中就不落盘，直接退回重发。
+_FRAGMENT_MARKERS = (
+    "此处省略", "其余不变", "保持不变", "省略其他", "省略其余", "以下同理",
+    "# ...", "// ...", "/* ...", "unchanged", "rest of the code",
+)
+
+
+def code_integrity_issue(code: str, lang: str = LANG_PYTHON) -> Optional[str]:
+    """所有代码产物共用的门：确认这是一份完整文件，不是改动片段。
+
+    旧行为只有生成器有门，参考解 / 暴力解 / 试跑 agent / parser 都把
+    `extract_code` 的结果原样落盘；提示词里一句「请在这份代码上定位修改」
+    会让模型只交几行，执行时第一行就是函数体语句，报 NameError 却查不出原因。
+    这里只查确定错的情况，不查代码风格；返回 None 表示通过。
+    """
+    src = str(code or "")
+    if not src.strip():
+        return "代码为空"
+    # 不用「代码短」判片段：合法的一行解（如 print(sum(map(int,input().split()))))
+    # 也是完整文件，短不等于片段，旧规则会把它们误杀成「片段」。
+    # 片段靠下面三条确定证据判定：首行缩进、省略标记、语法编译不过（C/C++ 另查 main）。
+    first = next((line for line in src.splitlines() if line.strip()), "")
+    if first[:1] in (" ", "\t"):
+        return "首行就是缩进语句，说明这是片段而不是完整文件"
+    lowered = src.lower()
+    for marker in _FRAGMENT_MARKERS:
+        if marker.lower() in lowered:
+            return f"代码里出现「{marker}」，说明只交了片段"
+    # 语言别名统一走 normalize_lang：调用方若传 "py"/"c++" 而不是内部常量，
+    # 旧写法 `lang == LANG_PYTHON` 会走错分支，把 Python 代码当成 C++ 去查 main。
+    try:
+        language = normalize_lang(lang)
+    except ValueError:
+        language = str(lang or "").strip().lower()
+    if language == LANG_PYTHON:
+        try:
+            compile(src, "<code>", "exec")
+        except SyntaxError as exc:
+            return f"语法不完整：第 {exc.lineno} 行 {exc.msg}"
+    elif language == "java":
+        # Java 入口类名必须是 Main（runner 用 `java -cp dir Main` 启动），
+        # 类名写错能编译但跑不起来，比编译失败更难查，这里提前挡住。
+        if "class Main" not in src:
+            return "Java 程序里没有 `class Main`，入口类名必须叫 Main"
+        if "static void main" not in src.replace("\n", " "):
+            return "Java 程序里没有 main 方法，说明不是完整文件"
+    elif "main" not in lowered:
+        return "程序里没有 main 入口，说明不是完整文件"
+    return None
+
+
 def hint_quality_issue(content: str) -> Optional[str]:
     """L1~L3 代码块检测；返回命中原因（None 表示干净）。
 
@@ -212,10 +273,15 @@ def run_solution(
     float_eps: float = 1e-6,
     time_limit_ms: int = 2000,
     compare_expected: bool = True,
+    budget_ms: Optional[int] = None,
 ) -> BatchResult:
     """把一份代码在用例上跑一遍。
 
     `cases` 每项需含 `id` 与 `input`（`expected` 可选，`compare_expected=False` 时忽略）。
+
+    `budget_ms`：整批累计执行预算。参考解在大规模数据上每条都跑满超时，
+    不设预算就会「7 条 × 2 份解 × 10 秒」白磨；超预算即停，剩余条数记进
+    `batch.skipped`，由上层决定是否降档或放弃该层。
     """
     language = normalize_lang(lang)
     batch = BatchResult(lang=language)
@@ -230,6 +296,9 @@ def run_solution(
             batch.compile_error = (program.compile_output or program.error)[:2000]
             return batch
         for case in cases:
+            if budget_ms is not None and batch.total_elapsed_ms >= float(budget_ms):
+                batch.skipped = len(cases) - len(batch.runs)
+                break
             case_id = str(case.get("id") or len(batch.runs))
             expected = case.get("expected")
             result = run_prepared(

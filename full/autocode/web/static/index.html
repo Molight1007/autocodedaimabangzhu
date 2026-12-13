@@ -8,7 +8,7 @@
 <style>
   :root{
     --bg:#f5f6f8; --surface:#fff; --surface-2:#fafbfc;
-    --text:#0f172a; --muted:#374151; --faint:#4b5563;
+    --text:#0f172a; --ink:#111827; --muted:#1f2937; --faint:#111827;
     --border:#e5e7eb; --border-strong:#d1d5db;
     --accent:#4f46e5; --accent-soft:#eef2ff;
     --green:#059669; --green-soft:#ecfdf5;
@@ -20,7 +20,7 @@
   *{box-sizing:border-box} html,body{margin:0;padding:0}
   [hidden]{display:none!important}
   :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
-  body{background:var(--bg);color:var(--text);font:14px/1.6 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+  body{background:var(--bg);color:var(--ink);font:14px/1.6 "Microsoft YaHei","PingFang SC","Source Han Sans SC",system-ui,-apple-system,"Segoe UI",sans-serif}
   button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
   input,select,textarea{font:inherit;color:inherit}
   .app{max-width:1200px;margin:0 auto;padding:0 24px 72px}
@@ -54,6 +54,14 @@
   .chip{padding:7px 12px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--muted);font-size:13px}
   .chip:hover{border-color:var(--border-strong);color:var(--text)}
   .chip.active{background:var(--accent-soft);border-color:#c7d2fe;color:var(--accent);font-weight:600}
+  .bank-bar{margin:0 0 10px}
+  .bank-tabs{display:flex;gap:8px;flex-wrap:wrap}
+  .bank-tab{padding:6px 12px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--muted);font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+  .bank-tab:hover{border-color:var(--border-strong);color:var(--text)}
+  .bank-tab.active{background:var(--accent-soft);border-color:#c7d2fe;color:var(--accent);font-weight:600}
+  .bank-tab .cnt{font-size:12px;color:var(--faint)}
+  .bank-tab.active .cnt{color:var(--accent)}
+  .bank-lock{font-size:11px;padding:1px 6px;border-radius:6px;background:var(--surface-2);color:var(--faint);border:1px solid var(--border)}
   select{border:1px solid var(--border);background:var(--surface);border-radius:9px;padding:7px 10px;color:var(--muted)}
   .list{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow)}
   .list-head{display:grid;grid-template-columns:44px 1fr 84px 84px 96px 28px;gap:12px;padding:10px 18px;background:var(--surface-2);border-bottom:1px solid var(--border);color:var(--faint);font-size:12px}
@@ -446,6 +454,28 @@
     .case-row.cols4{grid-template-columns:44px 1fr 90px}
     .case-row.cols4 > :nth-child(4){display:none}
   }
+  /* 界面文字统一：深色黑体，不用浅灰细字。改一处即可覆盖所有辅助文字，
+     状态色（绿/红/橙）与代码等宽字体不受影响。 */
+  .brand small,.nav a,.icon-btn,.pill,.stat .label,.stat .sub,.tab,.chip,select,
+  .list-head,.row-sub,.num,.empty,.hero p,.field>label,.check,.hintline,.detail-sub,
+  .back,.sec h4,.statusline,.statement figcaption,.case-row.head,.b-tag,
+  .tutor-side-head p,.tutor-search input,.tutor-typing,.ti-meta,.tutor-title-meta,
+  .out-chip,.out-chip small,.tutor-count,.tutor-compose-hint,.tutor-empty,
+  .summary-card h3 small,.tcell .tc-h,.tcell.empty .tc-v,.summary-help,.summary-stats,
+  .guide-field>span,.mchip .cx,.hbranch-caret,.ta-time,.ta-thinking,.langtab,
+  .statement-tools .hintline,.plan-card .hintline,.score-title .hintline,
+  .batch-item .hintline,.issue code,.statement p,.statement li
+  {color:var(--ink);font-weight:600}
+  .brand small,.summary-card h3 small,.mchip .cx,.hbranch-caret,.statusline,.hintline,
+  .tutor-typing,.tutor-compose-hint,.tutor-count,.out-chip small,.ti-meta,.b-tag,
+  .stat .label,.stat .sub,.list-head,.row-sub,.field>label,.guide-field>span,
+  .tcell .tc-h,.summary-stats,.ta-time,.langtab,.chip,.tab,.check,.detail-sub
+  {font-size:13px}
+  .statement{font-family:inherit}
+  .hbranch-caret,.issue code,.mchip.active .cx,.hdot.small{opacity:1}
+  .row-id{display:flex;align-items:center;gap:6px}
+  .row-check{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;color:var(--ink)}
+  .row-check input{margin:0}
 </style>
 </head>
 <body>
@@ -531,10 +561,13 @@
       <div class="field"><label>题面</label><textarea id="i-statement" placeholder="粘贴题面（Markdown / 纯文本）。支持 .md/.txt 文件读取。"></textarea></div>
       <div class="row-inline" style="justify-content:space-between">
         <div class="row-inline">
+          <span class="hintline">存入题库：</span>
+          <select id="i-bank" title="题目存进哪个题库"></select>
           <span class="hintline">生成语言：</span>
           <label class="check"><input type="checkbox" checked data-lang="c" /> C</label>
           <label class="check"><input type="checkbox" checked data-lang="cpp" /> C++</label>
           <label class="check"><input type="checkbox" checked data-lang="python" /> Python</label>
+          <label class="check"><input type="checkbox" checked data-lang="java" /> Java</label>
           <label class="btn i-btn"><svg class="i i-sm"><use href="#i-upload"/></svg>读取文件<input id="i-file-pick" type="file" accept=".md,.txt,text/plain" hidden /></label>
         </div>
         <button class="btn primary" id="i-save">保存题目</button>
@@ -550,6 +583,12 @@
 
   <section id="view-library" hidden>
     <section class="stats" id="stats"></section>
+    <div class="toolbar bank-bar">
+      <span class="hintline">题库：</span>
+      <div id="bank-tabs" class="bank-tabs"></div>
+      <div class="spacer"></div>
+      <button class="btn" id="bank-new" hidden>＋ 新建题库</button>
+    </div>
     <div class="toolbar">
       <button class="chip active" data-filter="all">全部</button>
       <button class="chip" data-filter="prepared">已就绪</button>
@@ -558,6 +597,13 @@
       <label class="search" style="width:260px;margin-left:8px"><svg class="i i-sm" style="color:var(--faint)"><use href="#i-search"/></svg><input id="q" placeholder="搜索题号 / 标题 / 标签" autocomplete="off" /></label>
       <select id="tier"><option value="">全部难度</option><option>A</option><option>B</option><option>C</option></select>
       <select id="tag"><option value="">全部标签</option></select>
+    </div>
+    <div class="toolbar">
+      <label class="check"><input type="checkbox" id="select-all" /> 全选本题库</label>
+      <button class="btn primary" id="batch-generate">生成选中数据</button>
+      <span class="hintline" id="batch-status">勾选题目后可一次加入队列，依次生成</span>
+      <div class="spacer"></div>
+      <button class="btn" id="batch-refresh">刷新状态</button>
     </div>
     <div class="list">
       <div class="list-head"><div>题号</div><div>题目</div><div>用例</div><div>解法</div><div>状态</div><div></div></div>
@@ -634,6 +680,15 @@
     <div class="modal-foot"><button class="btn" id="s-cancel">取消</button><button class="btn" id="s-test">测试连接</button><button class="btn primary" id="s-save">保存</button></div>
   </div>
 </div>
+<div class="modal" id="bank-modal" hidden>
+  <div class="modal-card">
+    <h3>新建题库</h3>
+    <div class="hintline" style="margin-bottom:12px">建出来的是**永久库**：不限题量，只有管理员能往里面加题或删题。默认题库才受 100 题上限约束。</div>
+    <div class="field"><label>题库名称</label><input id="bank-name" maxlength="40" placeholder="例如：2026 校赛真题" /></div>
+    <div class="statusline" id="bank-err"></div>
+    <div class="modal-foot"><button class="btn" id="bank-cancel">取消</button><button class="btn primary" id="bank-ok">创建</button></div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -646,9 +701,10 @@ const STATE = { problems:[], filter:'all', tier:'', tag:'', q:'', problem:null, 
   answerMethod:'', analysisMethod:'', codeMethod:'', hintUnlocked:{},
   ta:{pid:0, messages:[], loaded:false, sending:false},
   job:null, jobDone:{}, qualityCache:{}, exportsCache:{}, merge:{name:'',cases:[],error:'',result:null,busy:false,force:false},
-  batch:false, batchResult:null, singlePlaceholder:'', statementMode:'original', statementZoom:1 };
+  batch:false, batchResult:null, singlePlaceholder:'', statementMode:'original', statementZoom:1, selected:new Set(),
+  bank:1, banks:[], role:'admin' };
 const SOURCE_LABEL = {settings:'界面设置', env:'环境变量', file:'项目 key 文件', missing:'未配置'};
-const LANG_LABEL = {cpp:'C++', c:'C', python:'Python'};
+const LANG_LABEL = {cpp:'C++', c:'C', python:'Python', java:'Java'};
 const LAYER_CN = {sample:'样例', boundary:'边界', tiny:'极小规模', small:'小规模', mid:'中等规模', exhaustive:'穷举', stress:'压力测试', adversarial:'对抗数据', custom:'自定义', user:'我的数据'};
 const TRUST_CN = {oracle:'标准答案', cross_verified:'交叉验证', generated:'生成数据', sample:'样例', reference_only:'未校验', conflict:'解冲突'};
 /* reference_only = force 入库、没跑过参考解；conflict = 多个参考解互相矛盾 —— 两者都不能当标准答案，用琥珀色与已校验数据区分 */
@@ -793,22 +849,123 @@ function filtered(){
 }
 function renderList(){
   const rows=filtered(), list=$('#rows'); 
-  if(!rows.length){ list.innerHTML='<div class="empty"><svg class="i"><use href="#i-search"/></svg>没有匹配的题目</div>'; return; }
+  if(!rows.length){ list.innerHTML='<div class="empty"><svg class="i"><use href="#i-search"/></svg>没有匹配的题目</div>'; bindBatchControls(); return; }
   list.innerHTML=rows.map(p=>`
     <div class="row" data-id="${p.id}">
-      <div class="row-id">#${p.id}</div>
+      <div class="row-id"><label class="row-check" title="选中后可批量生成"><input type="checkbox" class="pick" data-id="${p.id}" ${STATE.selected.has(Number(p.id))?'checked':''}/>#${p.id}</label></div>
       <div><div class="row-title">${esc(p.title)} ${p.injection?'<span class="tag inj" title="题面中包含诱导模型的文字，代码已做拦截">题面含注入</span>':''}</div>
       <div class="row-sub">${p.tags.slice(0,4).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}${p.langs.length?`<span class="tag">${esc(p.langs.join(' / '))}</span>`:''}</div></div>
       <div class="num">${p.cases} 用例</div><div class="num">${p.solutions} 解</div>
       <div>${statusPill(p)}${repairPill(p)}</div><div class="chev"><svg class="i i-sm"><use href="#i-chevron"/></svg></div>
     </div>`).join('');
-  $$('#rows .row').forEach(el=>el.addEventListener('click',()=>location.href=`?problem=${el.dataset.id}`));
+  $$('#rows .row').forEach(el=>el.addEventListener('click',e=>{
+    if(e.target.closest('.pick')||e.target.closest('.row-check')) return;
+    location.href=`?problem=${el.dataset.id}`;
+  }));
+  $$('#rows .pick').forEach(cb=>cb.addEventListener('change',()=>{
+    const id=Number(cb.dataset.id);
+    if(cb.checked) STATE.selected.add(id); else STATE.selected.delete(id);
+    updateBatchStatus();
+  }));
+  bindBatchControls(); updateBatchStatus();
+}
+function bindBatchControls(){
+  const all=$('#select-all'); if(!all) return;
+  all.onchange=()=>{
+    $$('#rows .pick').forEach(cb=>{
+      cb.checked=all.checked;
+      const id=Number(cb.dataset.id);
+      if(all.checked) STATE.selected.add(id); else STATE.selected.delete(id);
+    });
+    updateBatchStatus();
+  };
+  $('#batch-generate').onclick=batchGenerate;
+  $('#batch-refresh').onclick=()=>loadLibrary();
+}
+function updateBatchStatus(){
+  const box=$('#batch-status'); if(!box) return;
+  const picks=$$('#rows .pick'), n=picks.filter(x=>x.checked).length;
+  if(!box.dataset.busy) box.textContent=n?`已选 ${n} 题，点「生成选中数据」一次加入队列`:'勾选题目后可一次加入队列，依次生成';
+  const all=$('#select-all');
+  if(all) all.checked=!!picks.length && n===picks.length;
+}
+async function batchGenerate(){
+  const ids=$$('#rows .pick:checked').map(x=>Number(x.dataset.id));
+  const box=$('#batch-status'), btn=$('#batch-generate');
+  if(!ids.length){ box.textContent='先勾选要生成的题目'; return; }
+  btn.disabled=true; box.dataset.busy='1'; box.textContent=`正在把 ${ids.length} 道题加入队列…`;
+  let summary='';
+  try{
+    const r=await postJSON('/api/generate/batch',{ids});
+    if(r.error){ box.textContent='批量生成失败：'+humanErr(r.error); return; }
+    STATE.selected.clear();
+    summary=`已入队 ${r.queued} 题${r.failed?`，${r.failed} 题未入队（已有任务或题号无效）`:''}；队列一次跑一题，状态会自动刷新`;
+    box.textContent=summary;
+    await loadLibrary();
+    box.textContent=summary;
+  }catch(e){ box.textContent='批量生成失败：'+humanErr(e.message); }
+  finally{ btn.disabled=false; delete box.dataset.busy; }
 }
 function renderTags(o){
   const sel=$('#tag'); sel.innerHTML='<option value="">全部标签</option>'+o.tags.map(t=>`<option value="${esc(t.name)}">${esc(t.name)}（${t.count}）</option>`).join('');
 }
+async function loadBanks(){
+  let data=null;
+  try{ data=await api('/api/banks'); }catch(e){ data=null; }
+  STATE.role=(data&&data.role)||'admin';
+  STATE.banks=(data&&data.banks)||[];
+  if(!STATE.banks.length) STATE.banks=[{id:1,name:'默认题库',kind:'temp',total:0,cap:100,can_manage:true}];
+  if(!STATE.banks.some(b=>Number(b.id)===Number(STATE.bank))) STATE.bank=STATE.banks[0].id;
+  renderBankTabs(); fillBankSelect();
+}
+function renderBankTabs(){
+  const box=$('#bank-tabs'); if(!box) return;
+  box.innerHTML=STATE.banks.map(b=>{
+    const active=Number(b.id)===Number(STATE.bank);
+    const count=b.cap?`${b.total}/${b.cap}`:`${b.total} · 不限`;
+    const lock=b.kind==='permanent'?'<span class="bank-lock">永久</span>':'';
+    const name=esc(b.name);
+    return `<button class="bank-tab${active?' active':''}" data-bank="${b.id}" title="${b.cap?'默认题库，满 '+b.cap+' 道自动删最早的':'永久库，不限量，只有管理员能改'}">${name}${lock}<span class="cnt">${count}</span></button>`;
+  }).join('');
+  $$('#bank-tabs .bank-tab').forEach(el=>el.addEventListener('click',()=>selectBank(el.dataset.bank)));
+  const btn=$('#bank-new');
+  if(btn){ btn.hidden=STATE.role!=='admin'; btn.onclick=createBank; }
+}
+function fillBankSelect(){
+  const sel=$('#i-bank'); if(!sel) return;
+  sel.innerHTML=STATE.banks.map(b=>`<option value="${b.id}"${Number(b.id)===Number(STATE.bank)?' selected':''}>${esc(b.name)}${b.kind==='permanent'?'（永久）':''}</option>`).join('');
+}
+function selectBank(id){
+  STATE.bank=Number(id)||1;
+  STATE.selected.clear();
+  loadLibrary();
+}
+async function createBank(){
+  const modal=$('#bank-modal'), input=$('#bank-name'), err=$('#bank-err'), ok=$('#bank-ok');
+  if(!modal||!input) return;
+  input.value=''; if(err) err.textContent=''; if(ok) ok.disabled=false;
+  modal.hidden=false; input.focus();
+  const close=()=>{ modal.hidden=true; };
+  $('#bank-cancel').onclick=close;
+  modal.onclick=e=>{ if(e.target===modal) close(); };
+  const submit=async()=>{
+    const name=input.value.trim();
+    if(!name){ err.textContent='题库名称不能为空'; return; }
+    ok.disabled=true; err.textContent='创建中…';
+    try{
+      const r=await postJSON('/api/banks',{name});
+      close();
+      toast(`已建题库「${r.bank&&r.bank.name||name}」`);
+      if(r.bank&&r.bank.id) STATE.bank=Number(r.bank.id);
+      await loadLibrary();
+    }catch(e){ err.textContent='创建失败：'+e.message; ok.disabled=false; }
+  };
+  ok.onclick=submit;
+  input.onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); submit(); } };
+}
 async function loadLibrary(){
-  const [o,ps]=await Promise.all([api('/api/overview'),api('/api/problems')]);
+  await loadBanks();
+  const [o,ps]=await Promise.all([api('/api/overview?bank='+encodeURIComponent(STATE.bank)),api('/api/problems?bank='+encodeURIComponent(STATE.bank))]);
   renderStats(o); renderTags(o); STATE.problems=ps;
   const counts={all:ps.length,prepared:ps.filter(x=>x.status==='prepared').length,failed:ps.filter(x=>x.status==='failed').length};
   $$('.chip[data-filter]').forEach(c=>{ const k=c.dataset.filter; c.textContent=`${{all:'全部',prepared:'已就绪',failed:'需处理'}[k]} ${counts[k]??0}`; });
@@ -821,7 +978,8 @@ async function loadLibrary(){
 let LIB_TIMER=0;
 function scheduleLibraryTick(ps){
   clearTimeout(LIB_TIMER);
-  const active=(ps||[]).some(x=>x.status==='preparing'||x.status==='pending');
+  const active=(ps||[]).some(x=>x.status==='preparing'||x.status==='pending'
+    ||x.job_status==='queued'||x.job_status==='running');
   if(!active) return;
   LIB_TIMER=setTimeout(()=>{ if(!$('#view-library').hidden) loadLibrary(); }, 5000);
 }
@@ -843,9 +1001,15 @@ async function saveProblem(){
   status.textContent='保存中…'; status.className='statusline';
   try{
     const languages=$$('#view-workbench input[data-lang]:checked').map(x=>x.dataset.lang);
-    const r=await api('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,statement,languages})});
-    status.textContent='已保存，正在加入生成队列…'; status.className='statusline ok';
-    await api('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:r.id,budget:30})});
+    const bankSel=$('#i-bank');
+    const bank_id=Number((bankSel&&bankSel.value)||STATE.bank||1);
+    const r=await api('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,statement,languages,bank_id})});
+    const warns=(r.warnings||[]).map(String);
+    if(r.trimmed) warns.push(`该题库已满，自动移出最早入库的 ${r.trimmed} 道题`);
+    status.textContent=warns.length?`已保存，但有 ${warns.length} 条提醒：${warns.slice(0,2).join('；')}`:'已保存，正在加入生成队列…';
+    status.className='statusline ok';
+    await api('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:r.id})});
+    if(warns.length) await new Promise(res=>setTimeout(res,1600));
     location.href=`?problem=${r.id}&generating=1`;
   }catch(e){ status.textContent='保存失败：'+e.message; status.className='statusline bad'; }
 }
@@ -879,7 +1043,7 @@ async function saveBatch(){
   const languages=$$('#view-workbench input[data-lang]:checked').map(x=>x.dataset.lang);
   btn.disabled=true; status.textContent=`导入 ${blocks.length} 道题…`; status.className='statusline'; box.innerHTML='';
   try{
-    const r=await postJSON('/api/import/batch',{text,languages});
+    const r=await postJSON('/api/import/batch',{text,languages,bank_id:Number(STATE.bank||1)});
     STATE.batchResult=r; box.innerHTML=batchResultHtml(r);
     const ok=(r.imported||[]).length, bad=(r.failed||[]).length;
     status.textContent=`成功 ${ok} 题${bad?`，失败 ${bad} 块`:''}`; status.className='statusline '+(bad?'bad':'ok');
@@ -936,6 +1100,10 @@ async function importPdf(){
 }
 $('#i-pdf-btn').onclick=importPdf;
 $('#i-pdf-pick').onchange=e=>{const f=e.target.files[0]; if(!f) return; $('#i-pdf-hint').textContent='已选择：'+f.name+'（'+fmtBytes(f.size)+'）· 点「读取并切题」上传';};
+function warnHtml(list){
+  const items=(list||[]).filter(Boolean).map(x=>esc(String(x)));
+  return items.length?`<div class="hintline" style="margin-top:4px">需要注意：${items.join('；')}</div>`:'';
+}
 function batchResultHtml(r){
   const imported=r.imported||[], failed=r.failed||[];
   if(!imported.length&&!failed.length) return '<div class="batch-list"><div class="batch-item bad">接口未返回清单（POST /api/import/batch 可能尚未接入）</div></div>';
@@ -944,9 +1112,9 @@ function batchResultHtml(r){
   const ord=(x,i)=>`${Number(x&&x.index!=null?x.index:i)+1}`;
   return `<div class="batch-list">
     ${imported.map((x,i)=>`<div class="batch-item"><svg class="i i-sm" style="color:var(--green);margin-top:3px"><use href="#i-check-circle"/></svg>
-      <div>第 ${ord(x,i)} 题导入成功 · <a class="row-link" href="?problem=${Number(x.id)}">#${Number(x.id)} ${esc(x.title||'')}</a>${Number(x.samples)>0?`<span class="hintline" style="margin-left:8px">已识别 ${Number(x.samples)} 组样例</span>`:''}</div></div>`).join('')}
+      <div>第 ${ord(x,i)} 题导入成功 · <a class="row-link" href="?problem=${Number(x.id)}">#${Number(x.id)} ${esc(x.title||'')}</a>${Number(x.samples)>0?`<span class="hintline" style="margin-left:8px">已识别 ${Number(x.samples)} 组样例</span>`:''}${warnHtml(x.warnings)}</div></div>`).join('')}
     ${failed.map((x,i)=>`<div class="batch-item bad"><svg class="i i-sm" style="color:var(--red);margin-top:3px"><use href="#i-alert"/></svg>
-      <div style="min-width:0"><b>第 ${ord(x,i)} 块${x.title?`「${esc(String(x.title).slice(0,20))}」`:''}失败：</b>${esc(x.error||'未知原因')}</div></div>`).join('')}
+      <div style="min-width:0"><b>第 ${ord(x,i)} 块${x.title?`「${esc(String(x.title).slice(0,20))}」`:''}失败：</b>${esc(x.error||'未知原因')}${warnHtml(x.warnings)}</div></div>`).join('')}
   </div>`;
 }
 
@@ -1148,7 +1316,7 @@ function bindTa(p){
   const clear=$('#ta-clear'); if(clear) clear.onclick=()=>taClear(p);
 }
 function practiceView(p){
-  const langs=['cpp','c','python'];
+  const langs=['cpp','c','python','java'];
   const langTabs=langs.map(l=>`<button class="langtab ${STATE.lang===l?'active':''}" data-plang="${l}">${LANG_LABEL[l]}</button>`).join('');
   const code=currentCode(p,STATE.lang);
   return `<div class="sec"><h4>校验：用解跑一遍这批数据</h4><div class="hintline" style="margin:-2px 0 10px">生成的数据是否可靠？用参考解或你自己的解跑一遍；不一致时可直接分析原因。</div>
@@ -1189,6 +1357,25 @@ function bindPractice(p){
   const adv=$('#p-adversarial'); if(adv) adv.onclick=()=>genAdversarial(p);
   const show=$('#p-show-answer'); if(show) show.onclick=()=>{STATE.answerUnlocked=true;STATE.tab='answer';renderDetail(p);};
   const unlock=$('#unlock-answer'); if(unlock) unlock.onclick=()=>{STATE.answerUnlocked=true;renderDetail(p);};
+  const msave=$('#manual-sol-save'); if(msave) msave.onclick=()=>saveManualSolution(p);
+}
+/* 模型写不出解的难题，人工补一份：必须过题面全部样例才入库，之后照常造数据 */
+async function saveManualSolution(p){
+  const box=$('#manual-sol'), msg=$('#manual-sol-msg'), lang=$('#manual-sol-lang'), btn=$('#manual-sol-save');
+  const code=(box&&box.value||'').trim();
+  if(!code){ if(msg) msg.textContent='先粘贴代码'; return; }
+  if(btn) btn.disabled=true;
+  if(msg) msg.textContent='正在用题面样例验证…';
+  try{
+    const r=await postJSON(`/api/problems/${p.id}/solution`,{code,lang:(lang&&lang.value)||'python'});
+    if(msg) msg.textContent=`已入库：${r.samples_passed} 组样例全部通过（${r.approach}）`;
+    toast('参考解已入库，可以生成数据了');
+    const fresh=await api(`/api/problems/${p.id}`);
+    STATE.problem=fresh; renderDetail(fresh);
+  }catch(e){
+    if(msg) msg.textContent='未通过：'+e.message;
+    if(btn) btn.disabled=false;
+  }
 }
 async function runCode(p){
   const editor=$('#code-editor');
@@ -1268,7 +1455,7 @@ function renderDetail(p){
   /* 校验页固定提供 cpp/c/python；draft 题（还没有参考解）langs 为空，
      兜底不能落成空串——否则运行时 lang:'' 会被服务端拒「不支持的语言」。
      用 PRACTICE_LANGS 判有效性，避免重渲染把用户已选语言重置回参考解语言。 */
-  const PRACTICE_LANGS=['cpp','c','python'];
+  const PRACTICE_LANGS=['cpp','c','python','java'];
   if(!STATE.lang||!PRACTICE_LANGS.includes(STATE.lang)) STATE.lang=langs.includes('python')?'python':(langs[0]||'cpp');
   const groups=methodGroups(p);
   const TAB_ICON={statement:'file',data:'database',answer:'check-circle',analysis:'bulb',hints:'help',code:'notes',practice:'flask',ta:'sparkles'};
@@ -1277,7 +1464,7 @@ function renderDetail(p){
     <a class="back" href="?view=library"><svg class="i i-sm"><use href="#i-arrow-left"/></svg>返回题库</a>
     <div class="detail-head">
       <div style="min-width:0;flex:1"><h1 class="detail-title">#${p.id} ${esc(p.title)}</h1>
-        <div class="detail-sub">${statusPill(p)} <span id="job-badge"></span> ${p.tier?`<span class="tag">难度 ${esc(p.tier)}</span>`:''}${p.tags.map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
+        <div class="detail-sub">${statusPill(p)} <span id="job-badge"></span> ${p.bank_name?`<span class="tag" title="所属题库">${esc(p.bank_name)}${p.bank_kind==='permanent'?' · 永久库':''}</span>`:''}${p.tier?`<span class="tag">难度 ${esc(p.tier)}</span>`:''}${p.tags.map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
         ${p.status==='failed'&&p.failure_advice?`<div class="hintline" style="color:var(--red);margin-top:6px;max-width:720px">${esc(p.failure_advice)}</div>`:''}
       </div>
       <div class="row-inline">
@@ -1316,7 +1503,7 @@ function renderDetail(p){
   if(genBtn) genBtn.onclick=async()=>{
     genBtn.disabled=true; genBtn.textContent='生成中…';
     try{
-      const started=await postJSON('/api/generate',{id:p.id,budget:30});
+      const started=await postJSON('/api/generate',{id:p.id});
       toast(started&&started.queued?`已加入队列（第 ${started.position} 位），前面的任务结束会自动开始`:'已开始生成，状态每 3 秒自动刷新');
       const r=await api(`/api/problems/${p.id}`); STATE.problem=r; renderDetail(r);
     }catch(e){ genBtn.disabled=false; genBtn.textContent='开始生成'; toast('启动失败：'+cleanErr(e.message)); }
@@ -1476,7 +1663,7 @@ function repairView(p){
   const skipped = r.status==='skipped';
   if(skipped && !rules.length) return '';
   const ruleHtml = rules.map((rule,i)=>`<div class="card" style="margin-bottom:8px">
-      <div style="font-weight:500;margin-bottom:4px">${i+1}. ${esc(rule.text||'')}</div>
+      <div style="font-weight:600;margin-bottom:4px">${i+1}. ${esc(rule.text||'')}</div>
       <div class="hintline">依据：${esc(rule.evidence||'未给出')}</div>
     </div>`).join('');
   const issueHtml = issues.map(it=>`<div class="hintline" style="margin-top:4px">· ${esc(it.detail||it.kind||'')}</div>`).join('');
@@ -1508,13 +1695,43 @@ function bindStatementView(p){
     if(page) page.innerHTML='<div class="layout-missing">这一页的原版文件没有读到，请切到文本模式或重新回填原版页面。</div>';
   });
 }
+const STAGE_STEP_LABEL={
+  repair:'题面 / 样例补全', spec:'确定输入格式', generator:'数据生成器',
+  references:'参考解（造数据的必需一步）', datasets:'分层测试数据',
+  hints:'分级提示', enrich_references:'多解法与对拍（教学材料）',
+  artifacts:'产物验收', budget:'预算'
+};
+function stagesView(p){
+  const rows=Array.isArray(p.stages)?p.stages:[];
+  if(!rows.length) return '';
+  const ok=rows.filter(x=>x.status==='ok').length;
+  const bad=rows.filter(x=>x.status!=='ok');
+  const items=rows.map(x=>{
+    const label=STAGE_STEP_LABEL[x.stage]||x.stage;
+    const good=x.status==='ok';
+    const text=good?String(x.detail||'已完成'):String(x.error_text||'未完成');
+    return `<div class="card" style="margin-bottom:6px;padding:8px 10px">
+      <div><strong>${esc(label)}</strong> <span class="pill ${good?'green':'red'}">${good?'完成':'未完成'}</span>
+        <span class="hintline" style="margin-left:6px">${esc(x.stage)}</span></div>
+      <div class="hintline" style="margin-top:4px;white-space:pre-wrap">${esc(text.slice(0,260))}</div></div>`;
+  }).join('');
+  const head=bad.length
+    ? `已完成 ${ok}/${rows.length} 步；有 ${bad.length} 步没补齐（多为教学材料），测试数据和判题样例仍可用。`
+    : `已完成 ${ok}/${rows.length} 步。`;
+  return `<div class="sec"><h4>生成进度</h4>
+    <div class="hintline" style="margin-bottom:8px">${head} 每步产物单独保存；题面或输入格式改动后，对应步骤会自动重算，不会拿旧数据冒充新结果。</div>
+    ${items}</div>`;
+}
 function detailBody(p,groups,langs){
   if(STATE.tab==='ta'){ return taView(p); }
   if(STATE.tab==='practice'){ return practiceView(p); }
   if(STATE.tab==='statement'){
     return statementView(p)
       + repairView(p)
-      + `<div class="sec"><h4>样例</h4>${(p.samples||[]).map((s,i)=>`
+      + stagesView(p)
+      + `<div class="sec"><h4>样例（判题用）</h4>
+        <div class="hintline" style="margin:-6px 0 10px">下面是从题面解析出来、写进题库用于判题的样例；上方题面原文里的小标题与数据照原样保留，两处内容相同，不是重复导入。</div>
+        ${(p.samples||[]).map((s,i)=>`
         <div class="card" style="margin-bottom:10px"><div class="hintline">样例 ${i+1}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
           <div><div class="pill">输入</div><pre class="mono" style="margin:8px 0 0;max-height:180px;overflow:auto">${esc(s.input)}</pre></div>
@@ -1523,11 +1740,18 @@ function detailBody(p,groups,langs){
       <div class="sec"><h4>约束</h4><div class="card mono">${(p.spec.constraints||[]).map(esc).join('<br>')||'—'}</div></div>`;
   }
   if(STATE.tab==='answer'){
-    if(!groups.length) return '<div class="empty">还没有参考答案</div>';
+    if(!groups.length) return `<div class="sec"><h4>还没有参考答案</h4>
+      <div class="hintline" style="margin-bottom:10px">模型没写出能通过题面样例的解（难题常见）。你可以贴一份参考解：必须通过题面全部样例才会入库，之后照常生成测试数据。这份解也会参与后续对拍。</div>
+      <textarea id="manual-sol" style="width:100%;min-height:240px;font-family:ui-monospace,Consolas,monospace;font-size:13px;padding:10px;border:1px solid var(--border);border-radius:9px" placeholder="粘贴 Python / C++ / C / Java 代码…"></textarea>
+      <div class="row-inline" style="margin-top:10px">
+        <select id="manual-sol-lang"><option value="python">Python</option><option value="cpp">C++</option><option value="c">C</option><option value="java">Java</option></select>
+        <button class="btn primary" id="manual-sol-save">验证并入库</button>
+        <span class="hintline" id="manual-sol-msg"></span>
+      </div></div>`;
     if(!groups.some(g=>g.name===STATE.answerMethod)) STATE.answerMethod=groups[0].name;
     const g=pickMethod(groups,STATE.answerMethod);
     const curLang=g.solutions.some(s=>s.lang===STATE.lang)?STATE.lang:g.solutions[0].lang;
-    const langTabs=['cpp','c','python'].map(l=>`<button class="langtab ${curLang===l?'active':''}" data-lang="${l}" ${g.solutions.some(s=>s.lang===l)?'':'disabled'}>${LANG_LABEL[l]}</button>`).join('');
+    const langTabs=['cpp','c','python','java'].map(l=>`<button class="langtab ${curLang===l?'active':''}" data-lang="${l}" ${g.solutions.some(s=>s.lang===l)?'':'disabled'}>${LANG_LABEL[l]}</button>`).join('');
     const sol=g.solutions.find(s=>s.lang===curLang)||g.solutions[0];
     const single=groups.length===1
       ? '<div class="hintline" style="margin:-6px 0 12px">本题目前只有一种通过验证的解法。若模型给出的第二种与主解结构相同（只改变量名），会被自动剔除——不拿换壳的代码冒充第二种解法。</div>'
@@ -1557,7 +1781,9 @@ function detailBody(p,groups,langs){
     if(hit){
       body=`<div class="prose">
         ${hit.idea?`<div class="p-sub">核心思路</div>${renderProse(hit.idea)}`:''}
+        ${(hit.steps||[]).length?`<div class="p-sub">具体怎么做</div><ol>${hit.steps.map(s=>`<li>${esc(s)}</li>`).join('')}</ol>`:''}
         ${hit.correctness?`<div class="p-sub">为什么这样是对的</div>${renderProse(hit.correctness)}`:''}
+        ${hit.walkthrough?`<div class="p-sub">拿样例走一遍</div>${renderProse(hit.walkthrough)}`:''}
         ${(hit.pitfalls||[]).length?`<div class="p-sub">这种写法的坑</div><ul>${hit.pitfalls.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
       </div>`;
     }else if(g.name===groups[0].name && (a.thinking_path||[]).length){
@@ -1568,6 +1794,8 @@ function detailBody(p,groups,langs){
     return `${qualityFlagsHtml(a)}
       <div class="sec"><h4>题目在问什么</h4><div class="card prose">${renderProse(a.plain_question||'—')}</div></div>
       <div class="sec"><h4>难在哪</h4><div class="card prose">${renderProse(a.difficulty||'—')}</div></div>
+      ${(a.key_insight||[]).length?`<div class="sec"><h4>题眼（看懂这几句就通了）</h4><div class="card prose"><ul>${a.key_insight.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div></div>`:''}
+      ${(a.thinking_path||[]).length?`<div class="sec"><h4>从读题到想法的推理过程</h4><div class="card prose"><ol>${a.thinking_path.map(x=>`<li>${esc(x)}</li>`).join('')}</ol></div></div>`:''}
       <div class="sec"><h4>按解法看（选择一种）</h4>
         ${methodChips(groups,g.name,'analysis')}
         <div class="method"><div class="method-head"><span class="method-name">${esc(g.name)}</span>
@@ -1641,15 +1869,24 @@ function detailBody(p,groups,langs){
       return `<div class="hbranch-block">
         <button class="hbranch ${open?'active':''}" data-hint="${esc(n)}">
           <span class="hdot small"></span><span>${esc(approachName(n))}</span>
-          ${complexity[n]?`<span class="hintline" style="font-weight:400">${esc(complexity[n])}</span>`:''}
+          ${complexity[n]?`<span class="hintline" style="font-weight:600">${esc(complexity[n])}</span>`:''}
           <span class="hbranch-caret">${open?'收起':'展开'}</span>
         </button>
         ${open?`<div class="hchildren">${progress}${kids||'<div class="hintline">该解法还没有提示</div>'}</div>`:''}
       </div>`;
     }).join('');
+    /* 参考代码：同一批已验证解法按语言全列出来（Python / C++ / C / Java 各一份）。
+       提示本身只讲思路不写代码，代码放在这里供对照，避免学生把提示当抄写本。 */
+    const refSols=(p.solutions||[]).filter(s=>s.role==='reference'&&s.verified);
+    const codeSec=refSols.length?`<div class="sec" style="margin-top:14px"><h4>参考代码（多语言对照）</h4>
+      <div class="hintline" style="margin-bottom:8px">同一种解法在不同语言下的已验证实现。展开对照即可，注意各语言的读入方式差异。</div>
+      ${refSols.map(s=>`<details style="margin-top:6px"><summary style="cursor:pointer;font-size:13px">
+        <span class="pill">${esc(LANG_LABEL[s.lang]||s.lang)}</span>
+        <span class="hintline">${esc(s.approach||'')}${s.complexity?' · '+esc(s.complexity):''}</span></summary>
+        <pre class="code" style="margin-top:8px">${esc(s.code)}</pre></details>`).join('')}</div>`:'';
     return `<div class="sec"><h4>提示（逐级解锁）</h4>
       <div class="hintline" style="margin:-4px 0 12px">先自己想，再点开下一级。L1 只指方向，L4 会给出参考代码。</div>
-      <div class="htree"><div class="hbranches">${branches}</div></div></div>`;
+      <div class="htree"><div class="hbranches">${branches}</div></div></div>${codeSec}`;
   }
   if(STATE.tab==='code'){
     if(!groups.length) return '<div class="empty">还没有代码解析</div>';
@@ -2084,7 +2321,13 @@ function jobBadgeHtml(job,p){
     return `<span class="pill" title="前面的任务结束会自动开始，不用刷新页面">排队中${ahead>0?` · 前面还有 ${ahead} 个`:''}</span>`;
   }
   if(st==='running') return `<span class="pill amber job-pill"><span class="dot"></span>生成中…${job.started_at?`<span class="hintline" style="color:inherit">${esc(fmtAgo(job.started_at))}开始</span>`:''}</span>`;
-  if(st==='failed') return `<span class="pill red">生成失败</span>${job.error?`<span class="job-err">${esc(String(job.error).slice(0,160))}</span>`:''}${job.advice?`<span class="job-err" style="color:var(--amber)">${esc(job.advice)}</span>`:''}`;
+  if(st==='failed'){
+    /* 题目后来已经跑成功时，别再挂着上一次失败的横幅——库里留着这条 job 是审计记录，
+       但它不再代表当前状态。实测：预算耗尽失败一次、随后重跑成功，页面长期显示
+       「生成失败 budget…」+「已就绪」，用户以为没成功。 */
+    if(p&&p.status==='prepared') return '';
+    return `<span class="pill red">生成失败</span>${job.error?`<span class="job-err">${esc(String(job.error).slice(0,160))}</span>`:''}${job.advice?`<span class="job-err" style="color:var(--amber)">${esc(job.advice)}</span>`:''}`;
+  }
   if(st==='done'){
     /* 只有在本次会话里看着它跑完、或刚结束不久才提示，避免和“已就绪”长期重复 */
     const watched=p&&STATE.jobDone[p.id];
@@ -2578,6 +2821,8 @@ async function boot(){
   if(pid){ show('detail'); await loadDetail(Number(pid)); return; }
   if(ROUTE.get('view')==='library'){ show('library'); await loadLibrary(); return; }
   show('workbench'); await loadRecent();
+  /* 工作台也要知道有哪些题库（保存题目时可选目标库）；失败不影响页面 */
+  try{ await loadBanks(); }catch(e){ console.error(e); }
 }
 boot();
 </script>

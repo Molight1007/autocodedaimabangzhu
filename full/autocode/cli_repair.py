@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import List
 
@@ -80,3 +81,38 @@ def _print_result(problem_id: int, problem: dict, result: dict) -> None:
     )
     for rule in rules:
         print(f"   - {rule.get('text')}  ← {rule.get('evidence')}")
+
+
+def cmd_sample_fix(args: argparse.Namespace) -> int:
+    """按当前规则重算样例（不调 LLM）：脏样例修好后，题才能正常生成。"""
+    from .app import sample_fix
+
+    db = _db(args)
+    if args.all:
+        items = sample_fix.fix_all(db=db, apply=bool(args.apply))
+    elif args.problem_id:
+        items = [sample_fix.fix_problem(int(args.problem_id), db=db, apply=bool(args.apply))]
+    else:
+        print("需要 --problem-id 或 --all", file=sys.stderr)
+        return 1
+    for item in items:
+        if item.get("error"):
+            print(item["error"])
+            continue
+        if item["changed"] or args.verbose:
+            print(sample_fix.format_report(item))
+    changed = sum(1 for item in items if item.get("changed"))
+    tail = "已写回" if args.apply else "预览（加 --apply 才写回）"
+    print(f"\n共 {len(items)} 题，{changed} 题样例有变化，{tail}")
+    return 0
+
+
+def add_sample_fix_parser(sub: argparse._SubParsersAction) -> None:
+    """注册 `sample-fix`：样例解析规则修好后，用它把历史题的脏样例洗一遍。"""
+    p = sub.add_parser("sample-fix", help="按当前规则重算已有题的样例（纯本地规则，不调 LLM）")
+    p.add_argument("--problem-id", type=int, default=0)
+    p.add_argument("--all", action="store_true", help="全部题目")
+    p.add_argument("--apply", action="store_true", help="真的写回（默认只预览）")
+    p.add_argument("--verbose", action="store_true", help="没变化的题也打印")
+    p.set_defaults(func=cmd_sample_fix)
+
