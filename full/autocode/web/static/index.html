@@ -801,7 +801,7 @@ function show(view){
   $('#nav-tutor').classList.toggle('active', view==='tutor');
 }
 
-const STAGE_LABEL = {repair:'题面/样例补全未通过（需人工核对）', spec:'题面解析失败', generator:'数据生成器未通过', references:'参考解未通过样例/对拍',
+const STAGE_LABEL = {repair:'题面/样例补全未通过（需人工核对）', spec:'题面解析失败', generator:'数据生成器未通过', references:'主解未通过样例（可手工补解后重试）',
   datasets:'分层数据生成失败', hints:'提示生成失败', artifacts:'产物未达新版契约（多解/逐行解析/提示分组/数据量/题解）',
   budget:'调用预算熔断', timeout:'单题超时'};
 function repairPill(p){

@@ -27,6 +27,15 @@ from ..prompts import loader as prompts
 from .figure_text import figure_lines, page_boxes, render_lines
 from .prep_models import StageFailure
 
+# 纯图形插图的 vision 补全：位图本体比 OCR 出的空文字信息量大得多。
+# 单题最多送几张、单张限大小，避免把请求体积顶爆。
+MAX_VISION_FIGURES = 3
+MAX_FIGURE_BYTES = 3 * 1024 * 1024
+_IMAGE_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif",
+}
+
 STAGE = "repair"
 MAX_ATTEMPTS = 2
 MIN_CONFIDENCE = 0.5
@@ -69,7 +78,7 @@ def _figure_rows(db: Any, problem_id: int) -> List[Any]:
     if not _table_exists(db, "problem_figures"):
         return []
     return db.query_all(
-        "SELECT label, page, bbox_json, inner_text FROM problem_figures"
+        "SELECT label, page, bbox_json, inner_text, path FROM problem_figures"
         " WHERE problem_id=? ORDER BY page, ordinal",
         (int(problem_id),),
     )
@@ -119,12 +128,54 @@ def figure_text_of(rows: Sequence[Any]) -> str:
     return "\n\n".join(chunks)
 
 
-def _fingerprint(problem: Dict[str, Any], samples: Sequence[Dict[str, str]], fig_text: str) -> str:
+def figure_images_of(rows: Sequence[Any]) -> List[str]:
+    """把插图的位图本体读成 data URI，供 vision 补全用。
+
+    `problem_figures.path` 形如 `/assets/CSP40/fig_6.png`，根目录是 `data/assets`。
+    只收位图（模型普遍支持），跳过 SVG（多数多模态接口不收）；体积超限的也跳过，
+    避免单题请求体爆炸。返回空列表表示没有可用的图。
+    """
+    from pathlib import Path
+    from urllib.parse import unquote
+    import base64
+
+    from .ingest_pdf import ASSETS_ROOT
+
+    uris: List[str] = []
+    for row in rows:
+        if len(uris) >= MAX_VISION_FIGURES:
+            break
+        rel = str(row["path"] or "") if "path" in row.keys() else ""
+        if not rel.startswith("/assets/"):
+            continue
+        suffix = Path(rel).suffix.lower()
+        mime = _IMAGE_MIME.get(suffix)
+        if not mime:
+            continue
+        target = (Path(ASSETS_ROOT) / unquote(rel[len("/assets/"):])).resolve()
+        try:
+            if not target.is_file() or target.stat().st_size > MAX_FIGURE_BYTES:
+                continue
+            raw = target.read_bytes()
+        except OSError:
+            continue
+        uris.append(f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}")
+    return uris
+
+
+def _fingerprint(
+    problem: Dict[str, Any], samples: Sequence[Dict[str, str]], fig_text: str,
+    fig_paths: str = "",
+) -> str:
+    # fig_paths 参与指纹：图本体纳入补全后，旧版"纯图形跳过"的缓存必须自然失效，
+    # 否则用户升级后仍拿到那条 confidence=0.4 的跳过记录，vision 永远不触发。
     raw = json.dumps(
         {
             "statement": str(problem.get("statement_md") or ""),
             "samples": [{"i": s.get("input"), "o": s.get("output")} for s in samples],
             "figures": fig_text,
+            "fig_paths": fig_paths,
+            "vision": 1,  # 补全协议版本：改读图逻辑就 +1，强制旧缓存失效
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -149,18 +200,24 @@ def _call_repair(
     samples: Sequence[Dict[str, str]],
     fig_text: str,
     feedback: str = "",
+    images: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
+    fig_note = fig_text or (
+        "（图里没有可读文字；插图本体已作为图片附在本消息末尾，请直接看图读布局/对应关系）"
+        if images else "（本题没有插图）"
+    )
     user = (
         "## 题面原文（PDF 抽出，可能含排版噪声）\n"
         + str(problem.get("statement_md") or "")
         + "\n\n## 题面插图里抽出的文字（按 PDF 坐标，同一 x 即同一列）\n"
-        + (fig_text or "（本题没有插图，或图里没有文字）")
+        + fig_note
         + "\n\n## 当前解析出的样例\n"
         + _sample_block(samples)
         + feedback
     )
     result = service._chat(
-        prompts.REPAIR, user, tag="repair#1", max_tokens=8192, temperature=0.1
+        prompts.REPAIR, user, tag="repair#1", max_tokens=8192, temperature=0.1,
+        images=list(images or []),
     )
     payload = result.json_obj
     if not isinstance(payload, dict):
@@ -197,8 +254,13 @@ def _gate(
     result: Dict[str, Any],
     samples: Sequence[Dict[str, str]],
     fig_text: str,
+    has_figure: Optional[bool] = None,
 ) -> List[str]:
-    """结构门 / 证据门 / 完整门；返回问题列表，空列表表示通过。"""
+    """结构门 / 证据门 / 完整门；返回问题列表，空列表表示通过。
+
+    `has_figure` 默认按「有图内文字」判定；vision 模式下图本体也算有图，
+    不能因 fig_text 空就允许「零规则通过」（那等于把读图结果静默丢掉）。
+    """
     problems: List[str] = []
     rules = result.get("rules")
     if not isinstance(rules, list):
@@ -218,8 +280,8 @@ def _gate(
             problems.append(f"第{index}条规则正文为空")
         if not str(rule.get("evidence") or "").strip():
             problems.append(f"第{index}条规则没有给依据")
-    if fig_text.strip() and not rules:
-        problems.append("图里有文字，却没有抽出任何规则")
+    if (has_figure if has_figure is not None else bool(fig_text.strip())) and not rules:
+        problems.append("有插图（文字或图本体），却没有抽出任何规则")
     try:
         confidence = float(result.get("confidence"))
     except (TypeError, ValueError):
@@ -328,7 +390,9 @@ def ensure_repair(
     problem_id = int(problem["id"])
     rows = _figure_rows(db, problem_id)
     fig_text = figure_text_of(rows)
-    fingerprint = _fingerprint(problem, samples, fig_text)
+    images = figure_images_of(rows)
+    fig_paths = "|".join(str(r["path"] or "") for r in rows if "path" in r.keys())
+    fingerprint = _fingerprint(problem, samples, fig_text, fig_paths)
 
     cached = _load_cached(db, problem_id)
     if cached and not force and cached.get("source_hash") == fingerprint:
@@ -338,10 +402,13 @@ def ensure_repair(
 
     if not rows:
         return _save(db, problem_id, _plain(fingerprint, samples, reason="本题没有插图，跳过补全", confidence=1.0))
-    if not fig_text.strip():
+    # 纯图形插图：图本体喂给 vision 读布局（C 形阵的 A/B/C… 摆放、箭头指向等），
+    # 不再 0 次调用直接跳过——那正是老版把难题拖进 references 失败的源头。
+    # 既无图内文字、也无可用位图（如 SVG / 文件缺失）时才退回低置信度跳过。
+    if not fig_text.strip() and not images:
         return _save(
             db, problem_id,
-            _plain(fingerprint, samples, reason="插图里没有可读文字（纯图形），无法据此补全", confidence=0.4),
+            _plain(fingerprint, samples, reason="插图既无可读文字、也无可用位图，无法据此补全", confidence=0.4),
         )
 
     result: Dict[str, Any] = {}
@@ -350,14 +417,14 @@ def ensure_repair(
     verify_detail = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            result = _call_repair(service, problem, samples, fig_text, feedback)
+            result = _call_repair(service, problem, samples, fig_text, feedback, images=images)
         except Exception as exc:  # noqa: BLE001 - 调用失败按"补不出"处理，不吞掉原因
             gate_problems = [f"补全调用失败：{type(exc).__name__}: {str(exc)[:160]}"]
             continue
         if not result:
             gate_problems = ["补全调用没有返回可解析的 JSON"]
             continue
-        gate_problems = _gate(result, samples, fig_text)
+        gate_problems = _gate(result, samples, fig_text, has_figure=bool(fig_text.strip() or images))
         if gate_problems:
             feedback = "\n\n## 上一版的问题（逐条修正后重发）\n" + "\n".join(f"- {p}" for p in gate_problems)
             continue
@@ -383,6 +450,7 @@ def ensure_repair(
         "has_injection": bool(result.get("has_injection")),
         "reason": "" if passed else "；".join(gate_problems)[:600],
         "figure_text": fig_text[:4000],
+        "figure_images": len(images),
         "attempts": attempt,
     }
     payload["statement_extra"] = extra_text(payload) if passed else ""

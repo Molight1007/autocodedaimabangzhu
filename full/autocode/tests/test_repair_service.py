@@ -10,9 +10,11 @@ import unittest
 from autocode.app.figure_text import figure_lines, render_lines
 from autocode.app.judge import generator_integrity_issue
 from autocode.app.repair_service import (
+    _fingerprint,
     _gate,
     _norm,
     _normalized_samples,
+    figure_images_of,
     repair_flag,
     figure_text_of,
 )
@@ -177,6 +179,53 @@ class TestRepairGate(unittest.TestCase):
         data = self._ok()
         data["rules"] = []
         self.assertEqual(_gate(data, self._samples(), ""), [])
+
+    def test_纯图形插图也要求规则(self):
+        # vision 模式：fig_text 空但图本体已附上，零规则等于把读图结果丢掉
+        data = self._ok()
+        data["rules"] = []
+        problems = _gate(data, self._samples(), "", has_figure=True)
+        self.assertTrue(any("没有抽出任何规则" in p for p in problems))
+
+
+class TestVisionFigures(unittest.TestCase):
+    def test_位图读成data_uri(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            sub = Path(d) / "CSP40"
+            sub.mkdir()
+            (sub / "fig_x.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+            rows = [{"path": "/assets/CSP40/fig_x.png"}]
+            with patch("autocode.app.ingest_pdf.ASSETS_ROOT", Path(d)):
+                uris = figure_images_of(rows)
+        self.assertEqual(len(uris), 1)
+        self.assertTrue(uris[0].startswith("data:image/png;base64,"))
+
+    def test_svg与非assets路径被跳过(self):
+        rows = [
+            {"path": "/assets/CSP40/fig.svg"},   # 矢量图，多模态接口多不收
+            {"path": "relative/fig.png"},         # 非 /assets/ 前缀
+            {"path": ""},
+        ]
+        self.assertEqual(figure_images_of(rows), [])
+
+    def test_文件缺失不报错(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            with patch("autocode.app.ingest_pdf.ASSETS_ROOT", Path(d)):
+                self.assertEqual(figure_images_of([{"path": "/assets/x/missing.png"}]), [])
+
+    def test_图路径变化使缓存失效(self):
+        problem = {"statement_md": "题面"}
+        samples = [{"input": "1\n", "output": "2\n"}]
+        base = _fingerprint(problem, samples, "")
+        self.assertNotEqual(base, _fingerprint(problem, samples, "", "/assets/CSP40/fig_6.png"))
 
 
 class TestSampleNormalize(unittest.TestCase):

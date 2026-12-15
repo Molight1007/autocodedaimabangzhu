@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from ..prompts import loader as prompts
 from .prep_models import (
@@ -126,12 +126,14 @@ class LlmStageMixin:
     def _chat(self, template_name: str, user_content: str, *, tag: str,
               max_tokens: int = 4096, json_mode: bool = True,
               temperature: Optional[float] = None,
-              model: str = "") -> Any:
+              model: str = "", images: Optional[Sequence[str]] = None) -> Any:
         """一次 LLM 调用（json_mode=False 用于要代码的阶段；重试同样计费，失败也记）。
 
         `temperature=None` 时按 `stage_key(tag)` 查 `TEMPERATURE_POLICY`；
         显式传值（如参考解重试时升温）优先，不被策略覆盖。
         `model` 非空时按次覆盖模型（空 = 配置里的主模型）。写不出解的兜底升级走这里。
+        `images` 是 data URI 列表（题面插图本体），非空时把 user 内容升级为
+        text+image_url 多模态数组；模型不收图时 client 会自动剥图降级重试。
         """
         if self.deadline_ts is not None and time.monotonic() > self.deadline_ts:
             raise StageFailure("timeout", f"单题超过时限（deadline 已到，tag={tag}）")
@@ -144,9 +146,16 @@ class LlmStageMixin:
         system_text = prompts.load(template_name)
         # prompt 版本可追溯：模板原文的短 hash 随 llm_calls 落库，改词后能对上账
         prompt_hash = hashlib.sha256(system_text.encode("utf-8")).hexdigest()[:16]
+        user_text = user_content + _output_contract(template_name, json_mode)
+        user_payload: Any = user_text
+        if images:
+            parts: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
+            for uri in images:
+                parts.append({"type": "image_url", "image_url": {"url": str(uri)}})
+            user_payload = parts
         messages = [
             {"role": "system", "content": system_text},
-            {"role": "user", "content": user_content + _output_contract(template_name, json_mode)},
+            {"role": "user", "content": user_payload},
         ]
         stage = stage_key(tag)
         if temperature is None:
