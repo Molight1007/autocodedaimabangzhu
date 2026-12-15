@@ -10,6 +10,7 @@ import unittest
 from autocode.app.figure_text import figure_lines, render_lines
 from autocode.app.judge import generator_integrity_issue
 from autocode.app.repair_service import (
+    _decide,
     _fingerprint,
     _gate,
     _norm,
@@ -226,6 +227,26 @@ class TestVisionFigures(unittest.TestCase):
         samples = [{"input": "1\n", "output": "2\n"}]
         base = _fingerprint(problem, samples, "")
         self.assertNotEqual(base, _fingerprint(problem, samples, "", "/assets/CSP40/fig_6.png"))
+
+
+class TestVerifyDowngrade(unittest.TestCase):
+    """复核是 LLM 心算，错杀正确规则时只降级为警告，不阻断。"""
+
+    def test_复核不一致但结构通过时放行(self):
+        passed, reason = _decide([], True, "样例1：算出4，题面是25")
+        self.assertTrue(passed)
+        self.assertIn("复核仅供参考", reason)
+        self.assertIn("25", reason)
+
+    def test_结构门不过仍然阻断(self):
+        passed, reason = _decide(["低置信度"], False, "")
+        self.assertFalse(passed)
+        self.assertIn("低置信度", reason)
+
+    def test_复核一致时无警告(self):
+        passed, reason = _decide([], False, "")
+        self.assertTrue(passed)
+        self.assertEqual(reason, "")
 
 
 class TestSampleNormalize(unittest.TestCase):

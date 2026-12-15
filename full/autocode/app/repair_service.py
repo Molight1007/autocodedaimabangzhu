@@ -320,6 +320,23 @@ def _verify(
     return True, ""
 
 
+def _decide(
+    gate_problems: List[str], verify_only: bool, verify_detail: str
+) -> Tuple[bool, str]:
+    """决定补全是否放行。
+
+    结构/证据门失败 → needs_human 阻断；**只有复核不一致时放行并注入规则**：
+    复核靠 LLM 手算样例，枚举/数论题极易算错（C 形阵 25 被算成 4），
+    拿它当硬门会把从图里读对的规则一起丢掉。样例真值由下游 references
+    用代码实跑裁决，复核结果降为警告，不再阻断。
+    """
+    if verify_only:
+        return True, ("复核仅供参考（规则已注入下游）：" + verify_detail)[:600]
+    if gate_problems:
+        return False, "；".join(gate_problems)[:600]
+    return True, ""
+
+
 # ── 补全产物 ────────────────────────────────────────────────────────────────
 def _plain(
     fingerprint: str,
@@ -415,6 +432,7 @@ def ensure_repair(
     feedback = ""
     gate_problems: List[str] = []
     verify_detail = ""
+    verify_only = False
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             result = _call_repair(service, problem, samples, fig_text, feedback, images=images)
@@ -426,19 +444,24 @@ def ensure_repair(
             continue
         gate_problems = _gate(result, samples, fig_text, has_figure=bool(fig_text.strip() or images))
         if gate_problems:
+            verify_only = False
             feedback = "\n\n## 上一版的问题（逐条修正后重发）\n" + "\n".join(f"- {p}" for p in gate_problems)
             continue
         verified, verify_detail = _verify(service, result, samples)
         if verified:
             gate_problems = []
+            verify_only = False
             break
-        gate_problems = [f"复核不一致：{verify_detail}"]
+        # 复核只是 LLM 心算样例，复杂题（枚举/数论）极易算错并反杀正确规则。
+        # 结构门已过的规则照常注入，复核不一致降级为警告，由下游实跑裁决。
+        verify_only = True
+        gate_problems = []
         feedback = (
             "\n\n## 复核不一致\n" + verify_detail
             + "\n请检查规则里哪一条写错了（尤其是图里列的对应关系），修正后重新输出全部字段。"
         )
 
-    passed = not gate_problems
+    passed, reason = _decide(gate_problems, verify_only, verify_detail)
     payload = {
         "status": "ok" if passed else "needs_human",
         "source_hash": fingerprint,
@@ -448,15 +471,16 @@ def ensure_repair(
         "confidence": result.get("confidence") if result else 0.0,
         "need_human": not passed,
         "has_injection": bool(result.get("has_injection")),
-        "reason": "" if passed else "；".join(gate_problems)[:600],
+        "reason": reason,
         "figure_text": fig_text[:4000],
         "figure_images": len(images),
         "attempts": attempt,
     }
     payload["statement_extra"] = extra_text(payload) if passed else ""
+    payload["verify_warning"] = verify_detail if verify_only else ""
     _save(db, problem_id, _merge_samples(db, problem_id, payload, samples))
     if not passed:
-        raise StageFailure(STAGE, payload["reason"])
+        raise StageFailure(STAGE, reason)
     service._note(f"题面补全：{len(payload['rules'])} 条规则，置信度 {payload['confidence']}")
     return payload
 
