@@ -33,6 +33,7 @@ class SolutionStageMixin:
         cases: List[Dict[str, Any]],
         attempts: int,
         approach_hint: str = "",
+        fallback_hint: str = "",
     ) -> RefArtifact:
         artifact = RefArtifact(lang=lang, role=role, code="", samples_total=len(cases))
         base_user = (
@@ -40,8 +41,16 @@ class SolutionStageMixin:
             + f"\n\n## 目标语言\nlang = {lang}\n\n## 已确认的 spec\n"
             + spec_block(spec)
         )
+        # 规划会同时给「最优解」和「写得出来的退路」，两者都带上来：
+        # 先用最优解；它连续写不出来时，后续尝试明确允许退化到退路。
+        # 旧版只塞最优解并写「不要换成别的算法」，等于把退路锁死——
+        # 需要数论推导的难题（C 形阵等）因此 10 次调用全磨在同一条死路上。
         if approach_hint:
-            base_user += f"\n\n## 指定解法\n{approach_hint}\n必须按这个思路实现，不要换成别的算法。"
+            hint_block = f"\n\n## 指定解法\n{approach_hint}"
+            hint_block += "\n先用这条思路。若连续两次没通过样例，改用下面这条退路，不要死磕。"
+            if fallback_hint:
+                hint_block += f"\n\n## 退路思路（写不出来时换这条）\n{fallback_hint}"
+            base_user += hint_block
         feedback = ""
         last_error = ""
         # 兜底升级：前一半尝试用主模型（flash），剩下的换 pro。
@@ -53,7 +62,12 @@ class SolutionStageMixin:
         upgraded = False
         for attempt in range(1, attempts + 1):
             use_model = upgrade_to if (upgrade_to and attempt >= switch_at) else ""
+            # 盲写阶段只在 user 里同时给出「最优 + 退路」并写明连续失败可退化；
+            # 不在这里强制切换——真实 attempts=2 时第 2 次就是 pro，强制换退路会
+            # 让最优解只剩 flash 一次机会，中等题反而回归。强制切换放在 agent
+            # 后半段（那里有 8 步余量，足以验证一条新思路）。
             fresh = attempt % 2 == 0 and "不是完整文件" not in last_error  # 片段时须带反馈
+            attempt_user = base_user if fresh else base_user + feedback
             if use_model and not upgraded:
                 upgraded = True
                 self._note(f"{role}({lang}) 第 {attempt} 次改用 {use_model} 重写（前 {attempt - 1} 次未过）")
@@ -62,7 +76,7 @@ class SolutionStageMixin:
                 0.0 if attempt == 1 else (0.8 if fresh else 0.35)
             )
             result = self._chat(
-                template, base_user if fresh else base_user + feedback,
+                template, attempt_user,
                 tag=f"{role}_{lang}#{attempt}", max_tokens=32768, json_mode=False,
                 temperature=temperature, model=use_model,
             )

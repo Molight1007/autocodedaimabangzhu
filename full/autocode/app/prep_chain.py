@@ -23,7 +23,9 @@ from .solutions import (
 #: 旧产物随之过期、下次真重算；否则断点续跑会用旧产物盖住新流程（见 fingerprint 注释）。
 #: v2（2026-12-12）：解析提示词加「题眼 / 分步做法 / 样例走查」，参考解支持 Java。
 #: v3（2026-12-12）：参考解提示词改为「先定读入、允许退化路线、输出前自检」，写不出时兜底换 pro。
-FLOW_VERSION = 3
+#: v4（2026-12-15）：主解换 pro 时同步换「退路思路」，agent 后半段也切退路；
+#:   修掉「规划要求留退路、实现又禁止换算法」导致难题 10 次调用死磕同一条最优解的问题。
+FLOW_VERSION = 4
 
 
 def stage_references_core(
@@ -67,9 +69,13 @@ def stage_references_core(
             service._note(f"解法规划失败，主解自由发挥：{str(exc)[:100]}")
     service._approaches = approaches
     best = approaches[-1] if approaches else None
+    # 规划按「最容易想到 → 最优」排序：approaches[0] 就是写得更出来的退路。
+    # 主解先用最优解，反复写不出来时换这条（见 prep_solution.switch_approach）。
+    fallback = approaches[0] if len(approaches) > 1 else None
     refs = build_core(
         service, problem, spec, samples, sample_cases,
         approach_hint=_hint(best) if best else "",
+        fallback_hint=_hint(fallback) if fallback else "",
     )
     if best and refs.get("python/reference") is not None:
         _tag(refs["python/reference"], best)

@@ -64,6 +64,7 @@ def solve(
     max_steps: int = MAX_STEPS,
     hint: str = "",
     model: str = "",
+    fallback_hint: str = "",
 ) -> RefArtifact:
     """让模型在预算内自由试跑，最终返回通过全部样例的解。
 
@@ -82,6 +83,11 @@ def solve(
     )
     if hint:
         base += f"\n\n## 这一份解法的要求\n{hint}"
+        if fallback_hint:
+            base += (
+                f"\n\n## 退路（前面试不出来就换这条）\n{fallback_hint}"
+                "\n最优思路若连续几次试跑都没过，直接改按退路写，允许更慢但必须正确。"
+            )
     base += (
         "\n\n## 读题提醒\n"
         "题面里描述图示的行（形如 `图1: ...`）是 PDF 抽文字抽出来的，顺序会被打乱。"
@@ -96,8 +102,21 @@ def solve(
     # 只在主模型已经绕不出来时才值得）。
     auto_model = escalation_for(getattr(service, "client", None))
     switch_at = max(2, max_steps // 2 + 1)
+    switched = False
     for step in range(1, max_steps + 1):
         use_model = model or (auto_model if (auto_model and step >= switch_at) else "")
+        # 走到后半段仍没成功：明确要求放弃最优思路、改按退路重写。
+        # 盲写阶段已经证明最优解写不出来，agent 不该继续在同一条路上试跑。
+        if fallback_hint and step == switch_at and not switched:
+            switched = True
+            transcript += (
+                "\n\n### 换思路\n"
+                "前面按最优思路的试跑都没能通过样例。从这一步起**放弃那条思路**，"
+                "改按上面「退路」写一份完整程序：可以慢，但必须正确并通过样例。"
+                "先把样例里给的具体数字手工核对清楚再写。"
+            )
+            if hasattr(service, "_note"):
+                service._note(f"agent({lang}) 第 {step} 步换退路思路")
         result = service._chat(
             prompts.REF_AGENT, base + transcript, tag=f"agent_{lang}#{step}",
             max_tokens=16384, json_mode=True, temperature=0.2, model=use_model,

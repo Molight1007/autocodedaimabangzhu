@@ -172,6 +172,7 @@ def build_core(
     samples: List[Dict[str, str]],
     sample_cases: List[Dict[str, Any]],
     approach_hint: str = "",
+    fallback_hint: str = "",
 ) -> Dict[str, Any]:
     """主链只认这一份：能过全部题面样例的 python 参考解。
 
@@ -189,7 +190,7 @@ def build_core(
         primary = service._build_solution(
             problem, spec, samples, lang="python", role="reference",
             template=prompts.REF_SOLUTION, cases=sample_cases, attempts=attempts,
-            approach_hint=approach_hint,
+            approach_hint=approach_hint, fallback_hint=fallback_hint,
         )
     except StageFailure:
         if not getattr(service, "enable_llm_extras", True):
@@ -199,6 +200,7 @@ def build_core(
             service, problem, spec, samples, lang="python",
             max_steps=int(getattr(service, "core_agent_steps", 6)),
             hint=approach_hint, model=_strong_model(service),
+            fallback_hint=fallback_hint,
         )
     primary.approach = primary.approach or "参考解"
     # 主链只做「样例全过」这一道门，没有多解对拍。verified 必须置位，
