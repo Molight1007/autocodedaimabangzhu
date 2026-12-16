@@ -5,7 +5,7 @@
 对拍状态字段，不反向依赖流水线。
 
 口径（不变）：
-- `python/reference` 为基准，其余实现逐条对齐；
+- 主解（默认 `python/reference`，跟随常用语言）为基准，其余实现逐条对齐；
 - **分歧不投票**：只要有一份对不上，该份降级为 reference_only，不搞多数决；
 - 样例未全过的解，对拍结论一律不采信。
 """
@@ -48,7 +48,7 @@ def cross_check(
             continue
         outputs[key] = judge.batch_outputs(batch)
         elapsed[key] = batch.max_elapsed_ms
-    baseline_key = "python/reference"
+    baseline_key = str(getattr(service, "_primary_key", "") or "python/reference")
     if baseline_key not in outputs:
         return "ref_py 未产出，未对拍"
     candidates = {key: value for key, value in outputs.items() if key != baseline_key}
@@ -91,7 +91,7 @@ def verify_from_cross(
             artifact.verified = 0
             artifact.verification_level = cross_check_engine.TRUST_REFERENCE_ONLY
             artifact.degrade_reason = "样例未全过"
-        elif peer_consistent(key, result, outputs):
+        elif peer_consistent(key, result, outputs, baseline_key=baseline_key):
             artifact.cross_ok = True
             artifact.verified = 1
             artifact.verification_level = cross_check_engine.TRUST_CROSS_VERIFIED

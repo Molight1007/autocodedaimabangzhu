@@ -1,13 +1,7 @@
 """autoCode 命令行入口：`python -m autocode.cli <子命令>`。
 
 已实现子命令：
-- `ingest <file.md> [--source CSP] [--db PATH]`  题面入册（样例归一 + 注入打标）
-- `list [--db PATH]`                             题库概览（每题样例/数据条数）
-- `prepare --problem-id N [--budget 40]`         预生成流水线（LLM + 执行引擎）
-- `show --problem-id N [--layer stress]`          查题（spec/参考解/数据/提示）
-- `delete --problem-id N --yes`                   删整题（不可恢复，先预览再确认）
-- `spec-set --problem-id N --file spec.json`      人工注入 spec（spec 阶段失败的接管口）
-- `adversarial --problem-id N --code-file x.py`   针对学生错解生成对抗数据（入库 adversarial 层）
+子命令覆盖题面入册、题库概览、预生成、查题、删除、spec 接管与对抗数据生成。
 
 约定：所有子命令只打印结构化摘要（不做 UI），退出码 0=成功 / 1=失败（便于脚本判）。
 """
@@ -130,6 +124,7 @@ def cmd_generate(args) -> int:
     import json as _json
     from .app import jobs
     from .app.enrich_service import add_language, enrich_problem
+    from .llm.settings import effective as saved_settings
     from .store.db import get_db
 
     db = get_db()
@@ -148,7 +143,9 @@ def cmd_generate(args) -> int:
     if busy:
         print(busy)
         return 1
-    service = _service(args.budget, getattr(args, "token_cap", 0))
+    # 常用语言：设置页改一次，之后网页/CLI 生成都只写这门语言的代码。
+    preferred = str(getattr(args, "lang", "") or saved_settings().get("preferred_lang") or "python").strip()
+    service = _service(args.budget, getattr(args, "token_cap", 0)); service.preferred_lang = preferred
     report = service.prepare(int(args.problem_id))
     print(_json.dumps(report.to_dict(), ensure_ascii=False, indent=1))
     # prepare 会补 lang_available；必须重读，否则补语言步骤拿的是旧行（lang_available 为空 → 直接跳过）
@@ -161,10 +158,11 @@ def cmd_generate(args) -> int:
             print(f"建议：{advice}")
         return 1
     db.execute("UPDATE problems SET status='prepared', failed_stage=NULL WHERE id=?", (problem["id"],))
-    post = _service(args.budget)
+    post = _service(args.budget); post.preferred_lang = preferred
     # 记账口径：不 prepare 也必须先绑题 + 装 recorder，否则补语言/补解析的调用不落库
     post.use_problem(int(problem["id"]))
     available = _parse_lang_list(problem.get("lang_available"))
+    if preferred in available: available = [preferred]
     spec = _json.loads(problem.get("spec_json") or "{}")
     have = {r["lang"] for r in db.query_all(
         "SELECT DISTINCT lang FROM reference_solutions WHERE problem_id=? AND verified=1", (problem["id"],))}
@@ -659,6 +657,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="调度器派给本进程的任务 id（内部用；不传则按手工调用处理）",
     )
     p_generate.add_argument("--token-cap", type=int, default=0, help="单题 token 上限（默认 150000）")
+    p_generate.add_argument("--lang", default="", help="本次只生成该语言（默认取设置里的常用语言）")
     p_generate.add_argument("--force", action="store_true", help="上次失败仍要重跑时显式加")
     p_generate.add_argument("--quiet", action="store_true")
     p_generate.set_defaults(func=cmd_generate)

@@ -17,7 +17,7 @@ from .hint_service import run_hints_stage
 from .prep_models import STAGE_HINTS, StageFailure, StageRecord
 from .solutions import (
     _hint, _tag, build_core, build_extras, explain, mark_primary, pick_approaches,
-    plan, sample_fallback_hint, similar_local,
+    plan, sample_fallback_hint, similar_local, target_lang,
 )
 
 #: 流程版本号：**改了提示词模板或阶段编排就 +1**。它参与 `fingerprint()`，
@@ -31,7 +31,8 @@ from .solutions import (
 #: v6（2026-12-16）：解析 v5 强制题眼/推理链/steps/样例走查与篇幅下限，旧解析算过期产物。
 #: v7（2026-12-16）：逐行代码解析按「语言 × 解法」生成；提示页 L4 与代码解析页可切换语言，
 #:   只有 Python 解析的旧产物算过期。
-FLOW_VERSION = 7
+#: v8（2026-12-16）：设置页「常用语言」决定生成语言和对拍基准，旧多语言流程产物过期。
+FLOW_VERSION = 8
 
 
 def stage_references_core(
@@ -85,8 +86,9 @@ def stage_references_core(
         approach_hint=_hint(best) if best else "",
         fallback_hint=fallback_text,
     )
-    if best and refs.get("python/reference") is not None:
-        _tag(refs["python/reference"], best)
+    primary_key = f"{target_lang(service)}/reference" if refs else ""
+    if best and primary_key in refs:
+        _tag(refs[primary_key], best)
     service.store.save_references(int(problem["id"]), refs)
     tail = f"；按「{best.get('name')} {best.get('complexity')}」实现" if best else ""
     return refs, f"主解通过 {len(sample_cases)}/{len(sample_cases)} 个题面样例{tail}"

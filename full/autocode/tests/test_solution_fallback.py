@@ -89,6 +89,27 @@ class TestApproachFallback(unittest.TestCase):
         self.assertNotIn("改用退路", svc.prompts[1])
         self.assertIsNotNone(svc_refs.get("python/reference"))
 
+    def test_常用语言决定主解语言与对拍基准(self) -> None:
+        svc = self._service()
+        svc.preferred_lang = "cpp"
+        problem = {"id": 1, "statement_md": "题面"}
+        spec: Dict[str, Any] = {"checker_type": "exact"}
+        samples = [{"input": "1\n", "output": "1\n"}]
+        cases = [{"id": "sample1", "input": "1\n", "expected": "1\n"}]
+        with patch("autocode.app.solutions.compiler_report", return_value={"cpp": "g++"}), \
+             patch("autocode.app.judge.extract_code", side_effect=lambda c, _l: c), \
+             patch("autocode.app.judge.code_integrity_issue", return_value=None), \
+             patch("autocode.app.judge.run_solution") as run:
+            run.return_value = type("B", (), {
+                "compile_error": "", "all_accepted": True,
+                "runs": [type("R", (), {"accepted": True})()],
+                "max_elapsed_ms": 1,
+            })()
+            refs = build_core(svc, problem, spec, samples, cases)
+        self.assertIn("cpp/reference", refs)
+        self.assertNotIn("python/reference", refs)
+        self.assertEqual(getattr(svc, "_primary_key", ""), "cpp/reference")
+
     def test_没有退路时不强行切换(self) -> None:
         svc = self._service()
         problem = {"id": 1, "statement_md": "题面"}

@@ -51,6 +51,14 @@ class TestSettings(unittest.TestCase):
             cfg = load_config()
         self.assertEqual(cfg.model, "deepseek-flash")
 
+    def test_preferred_lang_roundtrip_and_validation(self) -> None:
+        self.assertEqual(settings.effective()["preferred_lang"], "python")
+        settings.update_fields({"preferred_lang": "cpp"})
+        self.assertEqual(settings.effective()["preferred_lang"], "cpp")
+        with self.assertRaises(ValueError):
+            settings.update_fields({"preferred_lang": "rust"})
+        self.assertEqual(settings.load_settings()["preferred_lang"], "cpp")
+
     def test_mask(self) -> None:
         self.assertEqual(settings.mask("sk-abcdefgh1234"), "sk-a…1234")
         self.assertEqual(settings.mask(""), "")

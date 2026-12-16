@@ -189,7 +189,10 @@ def agree(values: Dict[str, Optional[str]], checker: str, eps: float) -> Dict[st
     return {"output": baseline, "agreeing": agreeing, "consistent": consistent}
 
 
-def peer_consistent(key: str, result: Any, outputs: Dict[str, Dict[str, str]]) -> bool:
+def peer_consistent(
+    key: str, result: Any, outputs: Dict[str, Dict[str, str]],
+    baseline_key: str = "python/reference",
+) -> bool:
     """该产物是否「自己跑出了答案」。
 
     主解是**对拍基准**：只要它自己算出了全部用例的输出就合格。候选解与基准不一致
@@ -199,7 +202,7 @@ def peer_consistent(key: str, result: Any, outputs: Dict[str, Dict[str, str]]) -
     """
     if result is None or key not in outputs:
         return False
-    if key == "python/reference":
+    if key == baseline_key:
         return bool(outputs.get(key))
     return not any(item.get("candidate") == key for item in result.disagreements)
 

@@ -425,7 +425,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/import/batch":
             return self._result(api.import_batch(body))
         if path == "/api/settings":
-            api.update_fields(body)
+            try:
+                api.update_fields(body)
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 400)
             return self._json(api.settings_view())
         if path == "/api/settings/test":
             return self._json(api.test_connection())

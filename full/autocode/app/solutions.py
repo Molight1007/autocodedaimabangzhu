@@ -26,6 +26,19 @@ from .prep_rules import statement_excerpt, user_blocks
 
 MAX_SOLUTIONS = 5
 MAX_ALTERNATIVES = 2
+SUPPORTED_LANGS = ("python", "cpp", "c", "java")
+
+
+def target_lang(service: Any) -> str:
+    """本次生成使用的语言：设置里的常用语言，缺编译器时退回 python。"""
+    lang = str(getattr(service, "preferred_lang", "") or "").strip()
+    if lang not in SUPPORTED_LANGS:
+        lang = "python"
+    if lang != "python" and compiler_report().get(lang) is None:
+        if hasattr(service, "_note"):
+            service._note(f"常用语言 {lang} 的编译器不可用，退回 python")
+        return "python"
+    return lang
 
 #: 暴力解的硬性要求：写不出最优解时至少要有一份"慢但对"的，用于小数据对拍
 BRUTE_HINT = (
@@ -210,8 +223,9 @@ def build_core(
     sample_cases: List[Dict[str, Any]],
     approach_hint: str = "",
     fallback_hint: str = "",
+    lang: str = "",
 ) -> Dict[str, Any]:
-    """主链只认这一份：能过全部题面样例的 python 参考解。
+    """主链只认这一份：能过全部题面样例的参考解（语言由设置决定）。
 
     旧实现把「解法规划 + 主解 + cpp + 暴力解 + 2 份备选解」全串在 references
     阶段，实测吃掉 163/276 次 LLM 调用；备选解写不出来还会把整题拖进 12 步
@@ -221,11 +235,13 @@ def build_core(
     `approach_hint` 是解法规划里**最优**那条（能过数据上界）。不给提示时模型
     常直接写暴力枚举，样例过得去但 n=1e3 就超时，拖到 datasets 才暴露（真实
     事故：某题 450 秒全磨在 oracle 上）。主解必须按最优思路写。
+    `lang` 为空时取 `service.preferred_lang`（设置页的常用语言）。
     """
     attempts = int(getattr(service, "core_ref_attempts", MAX_REF_ATTEMPTS))
+    use_lang = lang or target_lang(service)
     try:
         primary = service._build_solution(
-            problem, spec, samples, lang="python", role="reference",
+            problem, spec, samples, lang=use_lang, role="reference",
             template=prompts.REF_SOLUTION, cases=sample_cases, attempts=attempts,
             approach_hint=approach_hint, fallback_hint=fallback_hint,
         )
@@ -234,7 +250,7 @@ def build_core(
             raise
         service._note("主解盲写失败，切换到可试跑模式（agent，步数受限）")
         primary = code_agent.solve(
-            service, problem, spec, samples, lang="python",
+            service, problem, spec, samples, lang=use_lang,
             max_steps=int(getattr(service, "core_agent_steps", 6)),
             hint=approach_hint, model=_strong_model(service),
             fallback_hint=fallback_hint,
@@ -246,7 +262,10 @@ def build_core(
     primary.verified = 1
     primary.verification_level = "reference_only"
     primary.samples_passed = primary.samples_passed or len(sample_cases)
-    return {"python/reference": primary}
+    key = f"{use_lang}/reference"
+    # 对拍基准不再是写死的 python/reference：常用语言改了要跟着走。
+    service._primary_key = key
+    return {key: primary}
 
 
 def build_extras(
@@ -269,12 +288,14 @@ def build_extras(
     approaches = getattr(service, "_approaches", None)
     if approaches is None:
         approaches = plan(service, problem, spec) if getattr(service, "enable_llm_extras", True) else []
-    # 主解与 cpp 用**最优**那条（能过数据上界），备选解用其余思路。
+    # 只给设置里的常用语言生成教学材料；其它语言不再默认产出。
+    # 主解与 reference 用**最优**那条（能过数据上界），备选解用其余思路。
     # 不再靠数组位置猜角色：规划模板 v5 起带 `role`，顺序错乱也不会把暴力当最优。
     best, _fallback = pick_approaches(approaches)
     others = [a for a in approaches if a is not best]
+    lang = target_lang(service)
 
-    if compiler_report().get("cpp") is not None:
+    if lang == "cpp" and "cpp/reference" not in refs and compiler_report().get("cpp") is not None:
         try:
             cpp = service._build_solution(
                 problem, spec, samples, lang="cpp", role="reference",
@@ -296,11 +317,11 @@ def build_extras(
             except StageFailure as fallback_exc:
                 # 用户口径：1 份为下限。cpp 写错不该拖垮整题，降级为单语言并记录
                 service._note(f"cpp 参考解未通过，降级为单语言：{fallback_exc.message[:100]}")
-    else:
+    elif lang == "cpp" and "cpp/reference" not in refs:
         service._note("环境缺 g++：cpp 参考解跳过")
 
     # Java：与 cpp 同一条路（盲写 → 试跑）。入口类名必须叫 Main（runner 用 `java -cp dir Main`）。
-    if compiler_report().get("java") is not None:
+    if lang == "java" and "java/reference" not in refs and compiler_report().get("java") is not None:
         try:
             jv = service._build_solution(
                 problem, spec, samples, lang="java", role="reference",
@@ -320,26 +341,26 @@ def build_extras(
                 refs["java/reference"] = jv
             except StageFailure as fallback_exc:
                 service._note(f"java 参考解未通过，跳过该语言：{fallback_exc.message[:100]}")
-    else:
+    elif lang == "java" and "java/reference" not in refs:
         service._note("环境缺 javac：java 参考解跳过")
 
     try:
         brute = service._build_solution(
-            problem, spec, samples, lang="python", role="brute",
+            problem, spec, samples, lang=lang, role="brute",
             template=prompts.BRUTE, cases=sample_cases, attempts=MAX_BRUTE_ATTEMPTS,
         )
         brute.approach = "暴力枚举"
-        refs["python/brute"] = brute
+        refs[f"{lang}/brute"] = brute
     except StageFailure as exc:
         service._note(f"暴力解盲写未过，切换试跑模式：{exc.message[:80]}")
         try:
             brute = code_agent.solve(
-                service, problem, spec, samples, lang="python", max_steps=3,
-                hint=BRUTE_HINT, model=_strong_model(service),
+                    service, problem, spec, samples, lang=lang, max_steps=3,
+                    hint=BRUTE_HINT, model=_strong_model(service),
             )
             brute.role = "brute"
             _tag(brute, {"name": "暴力枚举", "desc": ""})
-            refs["python/brute"] = brute
+            refs[f"{lang}/brute"] = brute
         except StageFailure as fallback_exc:
             # 暴力解只用于小数据对拍；写不出来时降级为"无对拍"，不阻断主解
             service._note(f"暴力解未通过，降级为无对拍：{fallback_exc.message[:100]}")
@@ -355,7 +376,7 @@ def build_extras(
         for retry in (1, 2):
             try:
                 artifact = service._build_solution(
-                    problem, spec, samples, lang="python", role=f"alt{index}",
+                    problem, spec, samples, lang=lang, role=f"alt{index}",
                     template=prompts.REF_SOLUTION, cases=sample_cases, attempts=2,
                     approach_hint=approach_hint,
                 )
@@ -382,7 +403,7 @@ def build_extras(
             if service._calls_this_run < max(1, service.call_cap - 2):
                 try:
                     artifact = code_agent.solve(
-                        service, problem, spec, samples, lang="python", max_steps=4,
+                        service, problem, spec, samples, lang=lang, max_steps=4,
                         hint=approach_hint,
                     )
                     if is_reskin(artifact.code, refs, artifact.lang):
@@ -394,7 +415,7 @@ def build_extras(
         if artifact is None:
             continue
         _tag(artifact, approach)
-        refs[f"python/alt{index}"] = artifact
+        refs[f"{lang}/alt{index}"] = artifact
     return refs
 
 

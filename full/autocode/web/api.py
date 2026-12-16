@@ -481,6 +481,8 @@ def settings_view() -> Dict[str, Any]:
             "saved_model": saved.get("model") or "",
             "saved_base_url": saved.get("base_url") or "",
             "models": MODELS,
+            "preferred_lang": saved_settings().get("preferred_lang") or "python",
+            "languages": ["python", "cpp", "c", "java"],
         }
     return {
         "base_url": saved.get("base_url")
@@ -492,6 +494,8 @@ def settings_view() -> Dict[str, Any]:
         "saved_model": saved.get("model") or "",
         "saved_base_url": saved.get("base_url") or "",
         "models": MODELS,
+        "preferred_lang": saved.get("preferred_lang") or "python",
+        "languages": ["python", "cpp", "c", "java"],
     }
 
 

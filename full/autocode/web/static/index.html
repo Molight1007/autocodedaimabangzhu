@@ -672,6 +672,8 @@
     <div class="hintline">仅保存在本机 <span class="mono">data/settings.json</span>，密钥接口只返回打码值。</div>
     <div class="field"><label>API Base</label><input id="s-base" /></div>
     <div class="field"><label>模型</label><select id="s-model"></select><input id="s-model-custom" placeholder="自定义模型名" hidden style="margin-top:8px" /></div>
+    <div class="field"><label>常用语言</label><select id="s-lang"><option value="python">Python</option><option value="cpp">C++</option><option value="c">C</option><option value="java">Java</option></select>
+      <div class="hintline" style="margin-top:6px">生成时只写这门语言的参考解；校验页默认也选它。改完只影响之后的生成。</div></div>
     <div class="field"><label>API Key</label>
       <div class="row-inline"><input id="s-key" type="password" placeholder="留空表示不修改已保存的 Key" style="flex:1" /><button class="btn" id="s-eye" type="button">显示</button></div>
       <div class="statusline" id="s-keyinfo"></div>
@@ -702,7 +704,7 @@ const STATE = { problems:[], filter:'all', tier:'', tag:'', q:'', problem:null, 
   ta:{pid:0, messages:[], loaded:false, sending:false},
   job:null, jobDone:{}, qualityCache:{}, exportsCache:{}, merge:{name:'',cases:[],error:'',result:null,busy:false,force:false},
   batch:false, batchResult:null, singlePlaceholder:'', statementMode:'original', statementZoom:1, selected:new Set(),
-  bank:1, banks:[], role:'admin' };
+  bank:1, banks:[], role:'admin', preferredLang:'python', langChoiceTouched:false };
 const SOURCE_LABEL = {settings:'界面设置', env:'环境变量', file:'项目 key 文件', missing:'未配置'};
 const LANG_LABEL = {cpp:'C++', c:'C', python:'Python', java:'Java'};
 const LAYER_CN = {sample:'样例', boundary:'边界', tiny:'极小规模', small:'小规模', mid:'中等规模', exhaustive:'穷举', stress:'压力测试', adversarial:'对抗数据', custom:'自定义', user:'我的数据'};
@@ -1456,7 +1458,9 @@ function renderDetail(p){
      兜底不能落成空串——否则运行时 lang:'' 会被服务端拒「不支持的语言」。
      用 PRACTICE_LANGS 判有效性，避免重渲染把用户已选语言重置回参考解语言。 */
   const PRACTICE_LANGS=['cpp','c','python','java'];
-  if(!STATE.lang||!PRACTICE_LANGS.includes(STATE.lang)) STATE.lang=langs.includes('python')?'python':(langs[0]||'cpp');
+  const preferred=STATE.preferredLang||'python';
+  if(!STATE.lang||!PRACTICE_LANGS.includes(STATE.lang))
+    STATE.lang=langs.includes(preferred)?preferred:(langs.includes('python')?'python':(langs[0]||'cpp'));
   const groups=methodGroups(p);
   const TAB_ICON={statement:'file',data:'database',answer:'check-circle',analysis:'bulb',hints:'help',code:'notes',practice:'flask',ta:'sparkles'};
   const tabs=[['statement','题目'],['data','数据'],['answer','答案'],['analysis','解析'],['hints','提示'],['code','代码解析'],['ta','助教'],['practice','校验']];
@@ -2418,13 +2422,23 @@ async function loadDetail(id){
     const p=await api(`/api/problems/${id}`);
     STATE.revealed=Number(ROUTE.get('reveal')||0); STATE.tab=ROUTE.get('tab')||'statement';
     STATE.studentCode={}; STATE.runResult=null; STATE.diagnosis=null; STATE.answerUnlocked=false;
-    STATE.lang=ROUTE.get('lang')||STATE.lang;
+    /* 换题时校验语言默认回到设置里的常用语言；URL 显式 ?lang= 优先。 */
+    STATE.lang=ROUTE.get('lang')||STATE.preferredLang||'python';
     renderDetail(p);
   }catch(e){ $('#view-detail').innerHTML='<div class="empty"><svg class="i"><use href="#i-alert"/></svg>题目不存在或加载失败</div>'; }
 }
 
+function applyPreferredLang(){
+  STATE.preferredLang=STATE.preferredLang||'python';
+  if(!STATE.lang) STATE.lang=STATE.preferredLang;
+  if(STATE.langChoiceTouched) return;
+  $$('#view-workbench input[data-lang]').forEach(x=>{x.checked=x.dataset.lang===STATE.preferredLang;});
+}
 async function refreshModelBadge(){
   try{ const s=await api('/api/settings'); const b=$('#model-badge');
+    STATE.preferredLang=s.preferred_lang||'python';
+    if(!STATE.langChoiceTouched && !STATE.lang) STATE.lang=STATE.preferredLang;
+    applyPreferredLang();
     const txt=$('#model-text'); if(txt) txt.textContent=s.key_set?`默认 ${s.model||'未配置模型'}`:'未配置 Key';
     b.className='pill'+(s.key_set?' green':' red'); b.title=`生成默认模型（练习页可单独选）· 来源：${SOURCE_LABEL[s.key_source]||s.key_source}`;
   }catch(e){}
@@ -2436,6 +2450,7 @@ async function openSettings(){
     const sel=$('#s-model'), custom=$('#s-model-custom'), models=s.models||[];
     sel.innerHTML=models.map(m=>`<option value="${esc(m)}">${esc(m)}</option>`).join('')+'<option value="__custom__">自定义…</option>';
     if(models.includes(s.model)){sel.value=s.model;custom.hidden=true;} else {sel.value='__custom__';custom.hidden=false;custom.value=s.model||'';}
+    $('#s-lang').value=s.preferred_lang||'python';
     $('#s-key').value='';
     $('#s-keyinfo').textContent=s.key_set?`已保存：${s.key_masked}（${SOURCE_LABEL[s.key_source]||s.key_source}）`:'尚未配置 Key';
     $('#s-status').textContent=''; $('#s-status').className='statusline';
@@ -2445,11 +2460,13 @@ async function openSettings(){
 function closeSettings(){ $('#settings-modal').hidden=true; }
 async function saveSettings(){
   const sel=$('#s-model'); const model=sel.value==='__custom__'?$('#s-model-custom').value.trim():sel.value;
-  const payload={base_url:$('#s-base').value.trim(),model}; const key=$('#s-key').value.trim(); if(key) payload.api_key=key;
+  const payload={base_url:$('#s-base').value.trim(),model,preferred_lang:$('#s-lang').value};
+  const key=$('#s-key').value.trim(); if(key) payload.api_key=key;
   const st=$('#s-status'); st.textContent='保存中…'; st.className='statusline';
   try{ const s=await postJSON('/api/settings',payload);                 /* 显式 application/json */
     if(s.error) throw new Error(s.error);
-    st.textContent='已保存：'+s.model; st.className='statusline ok'; await refreshModelBadge(); setTimeout(closeSettings,600);
+    STATE.langChoiceTouched=false;
+    st.textContent=`已保存：${s.model} · ${LANG_LABEL[s.preferred_lang]||s.preferred_lang}`; st.className='statusline ok'; await refreshModelBadge(); setTimeout(closeSettings,600);
   }catch(e){ st.textContent='保存失败：'+cleanErr(e.message); st.className='statusline bad'; }
 }
 async function testSettings(){
@@ -2491,6 +2508,7 @@ function bind(){
     fs.onchange=applyZoom;
     applyZoom();
   }
+  $$('#view-workbench input[data-lang]').forEach(x=>x.addEventListener('change',()=>{STATE.langChoiceTouched=true;}));
   $('#settings').onclick=openSettings; $('#s-cancel').onclick=closeSettings; $('#s-save').onclick=saveSettings; $('#s-test').onclick=testSettings;
   $('#s-eye').onclick=()=>{const i=$('#s-key');i.type=i.type==='password'?'text':'password';$('#s-eye').textContent=i.type==='password'?'显示':'隐藏';};
   $('#s-model').onchange=e=>{const c=$('#s-model-custom');c.hidden=e.target.value!=='__custom__';if(!c.hidden)c.focus();};

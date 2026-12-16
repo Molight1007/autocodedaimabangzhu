@@ -1,6 +1,6 @@
-"""本地 LLM 设置：界面写入 `data/settings.json`，优先级高于环境变量。
+"""本地 LLM 与教学偏好设置：界面写入 `data/settings.json`，优先级高于环境变量。
 
-字段：api_key / base_url / model。文件权限尽量设为 600；
+字段：api_key / base_url / model / preferred_lang。文件权限尽量设为 600；
 密钥只在本机保存，接口返回时永远打码。
 """
 
@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 _ENV_FILE = "AUTOCODE_SETTINGS_FILE"
+#: 界面「常用语言」：生成只写这门语言的参考解，校验页默认也选它。
+SUPPORTED_LANGS = ("python", "cpp", "c", "java")
+DEFAULT_PREFERRED_LANG = "python"
 
 
 def settings_path() -> Path:
@@ -45,10 +48,12 @@ def save_settings(payload: Dict[str, Any]) -> None:
 def effective() -> Dict[str, Any]:
     """当前生效值（不含优先级判断的原始来源，供 UI 展示）。"""
     data = load_settings()
+    preferred = str(data.get("preferred_lang") or "").strip()
     return {
         "base_url": str(data.get("base_url") or "").strip(),
         "model": str(data.get("model") or "").strip(),
         "api_key": str(data.get("api_key") or "").strip(),
+        "preferred_lang": preferred if preferred in SUPPORTED_LANGS else DEFAULT_PREFERRED_LANG,
     }
 
 
@@ -65,6 +70,11 @@ def update_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
     for field in ("base_url", "model"):
         if field in payload and payload[field] is not None:
             data[field] = str(payload[field]).strip()
+    if payload.get("preferred_lang") is not None:
+        preferred = str(payload["preferred_lang"]).strip()
+        if preferred not in SUPPORTED_LANGS:
+            raise ValueError(f"不支持的常用语言：{preferred or '空'}")
+        data["preferred_lang"] = preferred
     if payload.get("clear_key"):
         data.pop("api_key", None)
     elif payload.get("api_key"):
