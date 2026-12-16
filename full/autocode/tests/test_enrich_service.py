@@ -24,6 +24,22 @@ from autocode.store.db import Database, project_root, reset_default_db
 REAL_DB = project_root() / "data" / "autocode.db"
 
 
+def _good_method(name: str = "模拟法") -> dict:
+    """满足 v4 篇幅门的方法解析样本（旧测试的短句已不够，会被打回重写）。"""
+    idea = "按题面给出的状态转移逐步推演，每一步都只依赖当前已经确认的信息，先把读入整理成可比较的结构，再按规则推进。" * 3
+    correctness = "每一步都保持在合法状态集合内，归纳可知不会漏掉任何可行方案，也不会把不满足条件的方案算进来；边界单独处理。" * 3
+    walkthrough = "拿样例的输入形态走一遍，先确定起点与终点，再看中间状态如何变化，确认每一步都符合题目约束后再进入下一步。" * 3
+    return {
+        "name": name,
+        "idea": idea,
+        "steps": [f"第{i}步：读入并整理状态，确认本步的依赖与边界" for i in range(1, 7)],
+        "correctness": correctness,
+        "complexity": "O(1)",
+        "walkthrough": walkthrough,
+        "pitfalls": ["边界"],
+    }
+
+
 def _counts(path: Path) -> dict:
     """只读统计真实库行数（文件不存在时返回空）。"""
     if not path.exists():
@@ -150,9 +166,7 @@ class TestConnectionIsolation(EnrichCase):
 
     def test_enrich_problem_writes_temp_not_real(self) -> None:
         real_before = _counts(REAL_DB)
-        payload = {
-            "methods": [{"name": "模拟法", "idea": "直接模拟", "correctness": "正确", "complexity": "O(1)", "pitfalls": ["边界"]}]
-        }
+        payload = {"methods": [_good_method()]}
         service = FakeService(chat_payload=payload)
         result = enrich_service.enrich_problem(service, self.problem, self.spec)
         self.assertTrue(result["ok"], result)
@@ -172,8 +186,7 @@ class TestConnectionIsolation(EnrichCase):
 class TestMethodRetry(EnrichCase):
     """按方法解析的静默失败修复：缺字段要重试，重试用尽要标记，不能伪造内容。"""
 
-    GOOD = {"name": "模拟法", "idea": "按题意逐个时间点推演", "correctness": "每一步都在合法状态上",
-            "complexity": "O(1)", "pitfalls": ["边界"]}
+    GOOD = _good_method()
 
     def _approaches(self) -> list[dict]:
         rows = self._temp_rows("SELECT analysis_json FROM problems WHERE id=1")
@@ -267,8 +280,7 @@ class TestMethodRetry(EnrichCase):
             conn.commit()
         finally:
             conn.close()
-        good = {"methods": [{"name": "模拟法", "idea": "按题意推演", "correctness": "状态合法",
-                             "complexity": "O(1)", "pitfalls": ["边界"]}]}
+        good = {"methods": [_good_method()]}
         result = enrich_service.enrich_problem(ScriptedService([good]), self.problem, self.spec)
         self.assertEqual(result["flagged"], [])
         rows = self._temp_rows("SELECT analysis_json FROM problems WHERE id=1")

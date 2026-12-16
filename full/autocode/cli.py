@@ -182,8 +182,7 @@ def cmd_generate(args) -> int:
 
 
 def cmd_enrich(args) -> int:
-    import json
-    from .app.enrich_service import enrich_problem
+    import json; from .app import enrich_service
     targets = _targets(args)
     if not targets:
         print("没有可处理的题目")
@@ -194,12 +193,13 @@ def cmd_enrich(args) -> int:
         try:
             service = _service(args.budget)
             service.use_problem(int(problem["id"]))
-            result = enrich_problem(service, problem, spec)
+            result = enrich_service.enrich_problem(service, problem, spec)
+            if getattr(args, "public", False):
+                result["public_analysis"] = enrich_service.regenerate_public_analysis(service, problem, spec)
         except Exception as exc:  # noqa: BLE001
             result = {"ok": False, "reason": str(exc)[:160]}
         print(f"#{problem['id']} {problem['title']}: {result}")
     return 0
-
 
 def cmd_add_lang(args) -> int:
     import json
@@ -218,7 +218,6 @@ def cmd_add_lang(args) -> int:
             result = {"ok": False, "reason": str(exc)[:160]}
         print(f"#{problem['id']} {problem['title']}: {result}")
     return 0
-
 
 def cmd_desktop(args: argparse.Namespace) -> int:
     from .desktop.app import main as desktop_main
@@ -694,6 +693,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_enrich.add_argument("--problem-id", type=int, action="append")
     p_enrich.add_argument("--all", action="store_true")
     p_enrich.add_argument("--budget", type=int, default=8)
+    p_enrich.add_argument("--public", action="store_true",
+                          help="同时重生成公共解析（题眼/推理链/按方法思路）")
     p_enrich.set_defaults(func=cmd_enrich)
 
     p_lang = sub.add_parser("add-lang", help="补生成某语言答案")

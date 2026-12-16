@@ -12,7 +12,11 @@ import json
 import unittest
 from unittest.mock import MagicMock
 
-from autocode.app.solutions import _analysis_issues, _answer_is_checkable
+from autocode.app.solutions import (
+    _analysis_depth_issues,
+    _analysis_issues,
+    _answer_is_checkable,
+)
 
 
 def _analysis(**overrides):
@@ -22,6 +26,36 @@ def _analysis(**overrides):
     }
     base.update(overrides)
     return base
+
+
+class TestAnalysisDepth(unittest.TestCase):
+    """用户反馈「解析太过于简单」：只给结论的解析必须被打回重写。"""
+
+    def test_短解析被判不合格(self) -> None:
+        shallow = {
+            "thinking_path": ["先算", "再算"],
+            "key_insight": [],
+            "approaches": [{"name": "模拟", "idea": "直接模拟", "correctness": "显然正确"}],
+        }
+        issues = _analysis_depth_issues(shallow, [{"name": "模拟"}])
+        self.assertTrue(any("thinking_path" in x for x in issues))
+        self.assertTrue(any("key_insight" in x for x in issues))
+        self.assertTrue(any("steps" in x for x in issues))
+        self.assertTrue(any("walkthrough" in x for x in issues))
+
+    def test_完整解析合格(self) -> None:
+        good = {
+            "thinking_path": [f"第{i}步：看到条件想到做法并说明为什么可行" for i in range(6)],
+            "key_insight": ["题眼一：本题的边界由输入决定", "题眼二：中间量必须逐项核对"],
+            "approaches": [{
+                "name": "模拟",
+                "idea": "观察" * 60,
+                "correctness": "归纳" * 60,
+                "walkthrough": "样例" * 60,
+                "steps": [f"第{i}步：读入并整理状态确认边界" for i in range(5)],
+            }],
+        }
+        self.assertEqual(_analysis_depth_issues(good, [{"name": "模拟"}]), [])
 
 
 class TestAnswerCheckable(unittest.TestCase):

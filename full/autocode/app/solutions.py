@@ -538,16 +538,50 @@ def _clean_approaches(items: Any, methods: List[Dict[str, str]]) -> List[Dict[st
     return list(parsed.values())
 
 
+def _analysis_depth_issues(analysis: Dict[str, Any], methods: List[Dict[str, str]]) -> List[str]:
+    """解析「太过于简单」的硬校验：只给结论的解析不算合格。
+
+    与提示词 v5 的下限对齐。只在正式生成链（strict=True）里打回重写，
+    测试桩与手工补写入口沿用旧口径，避免把短样本误判成失败。
+    """
+    issues: List[str] = []
+    thinking = analysis.get("thinking_path") or []
+    if len(thinking) < 6:
+        issues.append(f"thinking_path 仅 {len(thinking)} 条，需≥6 条推理步骤")
+    insights = analysis.get("key_insight") or []
+    if len(insights) < 2:
+        issues.append(f"key_insight 仅 {len(insights)} 条，需≥2 条具体题眼")
+    for method in methods:
+        name = method["name"]
+        item = next(
+            (a for a in (analysis.get("approaches") or []) if isinstance(a, dict)
+             and str(a.get("name") or "").strip() == name),
+            None,
+        )
+        if item is None:
+            issues.append(f"缺少方法「{name}」的独立解析")
+            continue
+        if len([x for x in (item.get("steps") or []) if str(x).strip()]) < 5:
+            issues.append(f"方法「{name}」steps 不足 5 步")
+        for field in ("idea", "correctness", "walkthrough"):
+            if len(str(item.get(field) or "").strip()) < 100:
+                issues.append(f"方法「{name}」{field} 少于 100 字")
+    return issues
+
+
 def explain(
     service: Any,
     problem: Dict[str, Any],
     spec: Dict[str, Any],
     refs: Optional[Dict[str, Any]] = None,
+    *,
+    strict: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """生成题解并落库；失败返回 None（不阻断整题）。
 
     `refs` 提供已认证的解法清单，题解就会**逐种写法各写一段**（UI 的方法切换靠它）；
     不传时退回"只讲公共思路"的旧口径（测试与补解析入口仍可用）。
+    `strict=True` 时按 v5 篇幅门槛检查，不合格带反馈重写一次。
     """
     samples = spec.get("samples") or []
     methods = _methods_from_refs(refs)
@@ -557,13 +591,28 @@ def explain(
             "\n\n## 已验证的解法（每种各写一段，name 必须逐字一致）\n"
             + json.dumps(methods, ensure_ascii=False)
         )
-    result = service._chat(
-        prompts.EXPLANATION,
-        user,
-        tag="explanation#1",
-        max_tokens=16384,
-    )
-    analysis = result.json_obj or {}
+    feedback = ""
+    analysis: Dict[str, Any] = {}
+    for attempt in range(1, (2 if strict else 1) + 1):
+        result = service._chat(
+            prompts.EXPLANATION,
+            user + feedback,
+            tag=f"explanation#{attempt}",
+            max_tokens=24576,
+        )
+        analysis = result.json_obj or {}
+        if not strict:
+            break
+        depth = _analysis_depth_issues(analysis, methods)
+        if not depth:
+            break
+        service._note(f"解析第 {attempt} 次太简略：" + "；".join(depth[:4]))
+        feedback = (
+            "\n\n上一次解析不合格：" + "；".join(depth[:8])
+            + "\n请按提示词 v5 的篇幅下限重出完整 JSON：thinking_path≥6 条、key_insight≥2 条；"
+            "每种方法的 idea/correctness/walkthrough 各≥100 字、steps≥5 条。"
+            "禁止只给结论或复述题面，必须讲清怎么想到、怎么做、样例上怎么走。"
+        )
     approaches = _clean_approaches(analysis.get("approaches"), methods)
     if approaches:
         analysis["approaches"] = approaches

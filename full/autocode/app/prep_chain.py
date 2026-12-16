@@ -28,7 +28,8 @@ from .solutions import (
 #:   修掉「规划要求留退路、实现又禁止换算法」导致难题 10 次调用死磕同一条最优解的问题。
 #: v5（2026-12-16）：退路不再靠数组顺序猜——规划显式标 role；没有退路时合成一份
 #:   「只保证样例正确、但必须从输入计算」的保底解，agent 连续两次 final 失败即提前切换。
-FLOW_VERSION = 5
+#: v6（2026-12-16）：解析 v5 强制题眼/推理链/steps/样例走查与篇幅下限，旧解析算过期产物。
+FLOW_VERSION = 6
 
 
 def stage_references_core(
@@ -323,7 +324,7 @@ def run_enrichment(
         except StageFailure as exc:
             service._note(f"逐行代码解析跳过：{exc.message[:100]}")
         try:
-            analysis = explain(service, problem, spec, refs)
+            analysis = explain(service, problem, spec, refs, strict=True)
             if analysis:
                 similar_local(service, pid, analysis.get("tags") or [])
         except StageFailure as exc:

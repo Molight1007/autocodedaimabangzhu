@@ -56,8 +56,13 @@ def _methods(solutions: List[Dict[str, Any]]) -> List[Dict[str, str]]:
 
 #: 按方法解析：1 次初试 + 最多 2 次带反馈重试（缺字段是模型最常犯的错，值得再要一次）。
 MAX_METHOD_ATTEMPTS = 3
-#: 每个方法必须有实际内容的字段（空串等于"没写"，不能静默入库）。
-METHOD_REQUIRED_FIELDS = ("idea", "correctness")
+#: 每个方法必须有实际内容的字段。v4 起 steps / walkthrough 是硬字段：
+#: 旧版只验 idea/correctness，模型常把「怎么做」和「拿样例走一遍」整个漏掉，
+#: 前端于是只剩两句结论，学生看完还是不会写（用户反馈「解析太过于简单」）。
+METHOD_REQUIRED_FIELDS = ("idea", "steps", "correctness", "walkthrough")
+#: 字段最短长度（中文字符）；低于此值视为"写了等于没写"，同样打回重出。
+METHOD_MIN_CHARS = {"idea": 100, "correctness": 100, "walkthrough": 100}
+METHOD_MIN_STEPS = 5
 #: 写进 `analysis_json.quality_flags` 的文案模板：必须是自解释的一句话
 #:（该数组由前端逐条渲染，也供 CLI/导出直接阅读）。
 METHOD_MISSING_FLAG = "方法「{name}」解析缺失"
@@ -75,13 +80,24 @@ def _note(service: Any, message: str) -> None:
 def _missing_method_fields(
     by_name: Dict[str, Dict[str, Any]], methods: List[Dict[str, str]]
 ) -> Dict[str, List[str]]:
-    """逐条校验清单里的方法是否都给了非空 idea/correctness；返回 {方法名: [缺失字段]}。"""
+    """逐条校验：字段非空且够长；返回 {方法名: [不合格字段]}。"""
     missing: Dict[str, List[str]] = {}
     for method in methods:
         item = by_name.get(method["name"]) or {}
-        fields = [name for name in METHOD_REQUIRED_FIELDS if not str(item.get(name) or "").strip()]
-        if fields:
-            missing[method["name"]] = fields
+        bad: List[str] = []
+        for name in METHOD_REQUIRED_FIELDS:
+            value = item.get(name)
+            if name == "steps":
+                steps = [str(x).strip() for x in (value or []) if str(x).strip()]
+                if len(steps) < METHOD_MIN_STEPS:
+                    bad.append(f"steps(需≥{METHOD_MIN_STEPS}条，实得{len(steps)}条)")
+                continue
+            text = str(value or "").strip()
+            floor = METHOD_MIN_CHARS.get(name, 1)
+            if len(text) < floor:
+                bad.append(f"{name}(需≥{floor}字，实得{len(text)}字)")
+        if bad:
+            missing[method["name"]] = bad
     return missing
 
 
@@ -124,8 +140,9 @@ def enrich_problem(service: Any, problem: Dict[str, Any], spec: Dict[str, Any]) 
         detail = "；".join(f"{name} 缺 {'/'.join(fields)}" for name, fields in missing.items())
         feedback = (
             f"\n\n上一次输出不合格：\n{detail}\n"
-            "请按「已有解法」清单逐条重出完整 JSON：methods 的条数与 name 必须与清单完全一致，"
-            "idea 与 correctness 都必须非空。"
+            "请按「已有解法」清单逐条重出完整 JSON：methods 的条数与 name 必须与清单完全一致；"
+            "每种方法都要写满 idea / correctness / walkthrough（各≥100字）、"
+            f"steps≥{METHOD_MIN_STEPS}条且每条≥20字。不许只给结论，不许写空话。"
         )
         _note(service, f"按方法解析第 {attempt}/{MAX_METHOD_ATTEMPTS} 次缺字段：{detail}")
 
@@ -252,6 +269,16 @@ def add_language(service: Any, problem: Dict[str, Any], spec: Dict[str, Any], la
                  artifact.approach, artifact.complexity),
             )
     return {"ok": True, "lang": lang, "chars": len(artifact.code)}
+
+
+def regenerate_public_analysis(service: Any, problem: Dict[str, Any], spec: Dict[str, Any]) -> bool:
+    """重生成公共解析（题眼/推理链/按方法思路），供 CLI --public 调用。"""
+    from .solutions import explain
+
+    pid = int(problem["id"])
+    store = getattr(service, "store", None)
+    refs = store.load_references(pid) if store is not None and hasattr(store, "load_references") else None
+    return bool(explain(service, problem, spec, refs, strict=True))
 
 
 def judge_all(pid: int, spec: Dict[str, Any]) -> bool:
