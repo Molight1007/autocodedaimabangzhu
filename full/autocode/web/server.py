@@ -304,7 +304,8 @@ class Handler(BaseHTTPRequestHandler):
         payload = self._read_payload()
         if payload is None:
             return
-        heavy = path in HEAVY_ROUTES
+        # 补语言 = LLM 盲写 + 代码试跑，与 /api/run 同级重活；带题号的子路径用后缀判定。
+        heavy = path in HEAVY_ROUTES or path.endswith("/add-lang")
         acquired = False
         if heavy:
             acquired = _HEAVY_SLOTS.acquire(blocking=False)
@@ -457,6 +458,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/problems/") and path.endswith("/solution"):
             pid = int([item for item in path.split("/") if item][2])
             return self._result(api.set_reference_solution(pid, body))
+        if path.startswith("/api/problems/") and path.endswith("/add-lang"):
+            pid = int([item for item in path.split("/") if item][2])
+            return self._result(api.add_problem_language(pid, body))
         if path == "/api/banks":
             return self._json(api.create_bank(body))
         if path == "/api/banks/move":

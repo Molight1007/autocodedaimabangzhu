@@ -129,6 +129,7 @@ __all__ = [
     "list_exports",
     "delete_problem",
     "set_reference_solution",
+    "add_problem_language",
     "tutor_problems",
     "tutor_guide",
     "tutor_generate_guide",
@@ -783,3 +784,7 @@ from .api_ta import (  # noqa: E402,F401
     ta_clear,
     ta_history,
 )
+
+# ── 按语言补生成参考解（提示/代码解析页的「生成该语言代码」入口）────────────
+# 实现在 `api_language.py`，拆文件守行数门禁；转发现仍只依赖 api（契约 §1）。
+from .api_language import add_problem_language  # noqa: E402,F401

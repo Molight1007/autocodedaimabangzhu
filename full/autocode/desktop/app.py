@@ -131,6 +131,8 @@ def _dispatch_problem(path: str, payload: Dict[str, Any], verb: str) -> Any:
         return api.delete_problem(problem_id, str(payload.get("_role") or "admin"))
     if verb == "POST" and sub == "solution":
         return api.set_reference_solution(problem_id, payload)
+    if verb == "POST" and sub == "add-lang":
+        return api.add_problem_language(problem_id, payload)
     if verb == "POST" and sub == "ta-ask":
         return api.ta_ask({**payload, "problem_id": problem_id})
     if verb == "POST" and sub == "ta-clear":
