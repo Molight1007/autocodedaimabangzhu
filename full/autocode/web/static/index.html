@@ -1848,62 +1848,51 @@ function detailBody(p,groups,langs){
       const cx=String(x.complexity||'');
       if(cx && !/^未声明/.test(cx)) complexity[x.name]=cx;
     });
-    const branches=names.map(n=>{
-      const levels=groups[n].slice().sort((a,b)=>a.level-b.level);
-      const open=n===current;
-      const byLevel={};
-      levels.forEach(h=>{byLevel[h.level]=h;});
-      /* 四级：L1 方向（通用或旧版自带的 L1）→ L2 算法 → L3 步骤 → L4 代码 */
-      const text={1:(byLevel[1]&&byLevel[1].content)||rootHint&&rootHint.content||legacyRoot||'',
-                  2:(byLevel[2]||{}).content||'',3:(byLevel[3]||{}).content||'',4:(byLevel[4]||{}).content||''};
-      const badge={1:(byLevel[1]&&flagBadge(byLevel[1]))||(rootHint?flagBadge(rootHint):''),
-                   2:byLevel[2]?flagBadge(byLevel[2]):'',3:byLevel[3]?flagBadge(byLevel[3]):'',4:byLevel[4]?flagBadge(byLevel[4]):''};
-      const avail=[1,2,3,4].filter(lv=>String(text[lv]||'').trim());
-      const unlocked=Number((STATE.hintUnlocked||{})[n]||0);
-      const shown=avail.filter(lv=>lv<=unlocked).length;
-      const next=avail.find(lv=>lv>unlocked);
-      const kids=avail.map(lv=>{
-        const label=lv===1?'L1 · 方向':(LEVEL[lv]||`L${lv}`);
-        if(lv<=unlocked){
-          const body=lv===4
-            ? `<div class="hintline" style="margin-bottom:6px">当前语言：${esc(LANG_LABEL[STATE.lang]||STATE.lang)}（可在下方切换）</div><pre class="hint-code">${esc(hintCodeFor(n,STATE.lang)||text[lv])}</pre>`
-            : `<p>${esc(text[lv])}</p>`;
-          return `<div class="hint-open"><div class="hint-head"><span class="hint-level">${label}</span>${badge[lv]||''}</div>${body}</div>`;
-        }
-        if(lv===next)
-          return `<button class="hint-lock" data-unlock="${lv}"><span class="hint-level">${label}</span>
-            <span>点击解锁${lv===4?'（参考代码会直接给出答案，尽量先自己写）':''}</span></button>`;
-        return `<div class="hint-lock" style="opacity:.5;cursor:default"><span class="hint-level">${label}</span><span>先解锁上一级</span></div>`;
-      }).join('');
-      const progress=avail.length
-        ? `<div class="hint-progress"><span>已解锁 ${shown}/${avail.length}</span>
-            <span class="bar"><i style="width:${Math.round(shown*100/Math.max(1,avail.length))}%"></i></span>
-            ${shown?`<button class="hintline" data-relock="${esc(n)}" style="text-decoration:underline">重新锁上</button>`:''}</div>`
-        : '';
-      return `<div class="hbranch-block">
-        <button class="hbranch ${open?'active':''}" data-hint="${esc(n)}">
-          <span class="hdot small"></span><span>${esc(approachName(n))}</span>
-          ${complexity[n]?`<span class="hintline" style="font-weight:600">${esc(complexity[n])}</span>`:''}
-          <span class="hbranch-caret">${open?'收起':'展开'}</span>
-        </button>
-        ${open?`<div class="hchildren">${progress}${kids||'<div class="hintline">该解法还没有提示</div>'}</div>`:''}
-      </div>`;
+    /* 与「代码解析」同款布局：顶部先选解法 + 代码语言，下面只逐级展开当前解法。
+       L1~L3 是中文思路、与语言无关；顶部语言只影响 L4 参考代码。 */
+    const levels=(groups[current]||[]).slice().sort((a,b)=>a.level-b.level);
+    const byLevel={};
+    levels.forEach(h=>{byLevel[h.level]=h;});
+    /* 四级：L1 方向（通用或旧版自带的 L1）→ L2 算法 → L3 步骤 → L4 代码 */
+    const text={1:(byLevel[1]&&byLevel[1].content)||rootHint&&rootHint.content||legacyRoot||'',
+                2:(byLevel[2]||{}).content||'',3:(byLevel[3]||{}).content||'',4:(byLevel[4]||{}).content||''};
+    const badge={1:(byLevel[1]&&flagBadge(byLevel[1]))||(rootHint?flagBadge(rootHint):''),
+                 2:byLevel[2]?flagBadge(byLevel[2]):'',3:byLevel[3]?flagBadge(byLevel[3]):'',4:byLevel[4]?flagBadge(byLevel[4]):''};
+    const avail=[1,2,3,4].filter(lv=>String(text[lv]||'').trim());
+    const unlocked=Number((STATE.hintUnlocked||{})[current]||0);
+    const shown=avail.filter(lv=>lv<=unlocked).length;
+    const next=avail.find(lv=>lv>unlocked);
+    const kids=avail.map(lv=>{
+      const label=lv===1?'L1 · 方向':(LEVEL[lv]||`L${lv}`);
+      if(lv<=unlocked){
+        const body=lv===4
+          ? `<div class="hintline" style="margin-bottom:6px">参考代码语言：${esc(LANG_LABEL[STATE.lang]||STATE.lang)}（顶部可切换）</div><pre class="hint-code">${esc(hintCodeFor(current,STATE.lang)||text[lv])}</pre>`
+          : `<p>${esc(text[lv])}</p>`;
+        return `<div class="hint-open"><div class="hint-head"><span class="hint-level">${label}</span>${badge[lv]||''}</div>${body}</div>`;
+      }
+      if(lv===next)
+        return `<button class="hint-lock" data-unlock="${lv}"><span class="hint-level">${label}</span>
+          <span>点击解锁${lv===4?'（参考代码会直接给出答案，尽量先自己写）':''}</span></button>`;
+      return `<div class="hint-lock" style="opacity:.5;cursor:default"><span class="hint-level">${label}</span><span>先解锁上一级</span></div>`;
     }).join('');
-    /* 参考代码按语言切换：L1~L3 是中文思路，跟语言无关；这里只切 L4 的实现。
-       旧库里 L4 只存了一份代码，这里优先用题目详情里的多语言已验证解。 */
+    const progress=avail.length
+      ? `<div class="hint-progress"><span>已解锁 ${shown}/${avail.length}</span>
+          <span class="bar"><i style="width:${Math.round(shown*100/Math.max(1,avail.length))}%"></i></span>
+          ${shown?`<button class="hintline" data-relock="${esc(current)}" style="text-decoration:underline">重新锁上</button>`:''}</div>`
+      : '';
+    const chipGroups=names.map(n=>({name:n,complexity:complexity[n]||'',solutions:[]}));
     const hintLangTabs=LANG_ORDER.map(l=>`<button class="langtab ${STATE.lang===l?'active':''}"
       data-lang="${l}" ${hintLangs.includes(l)?'':'disabled'}>${LANG_LABEL[l]}</button>`).join('');
-    const hintSol=verified.find(s=>s.lang===STATE.lang&&s.approach===current)||verified.find(s=>s.lang===STATE.lang);
-    const codeSec=hintLangs.length?`<div class="sec" style="margin-top:14px"><h4>参考代码（按语言切换）</h4>
-      <div class="hintline" style="margin:-4px 0 10px">L1~L3 是中文思路，与语言无关；切换语言只改变 L4 参考代码。各语言读入方式不同，别照搬。</div>
-      <div class="langtabs">${hintLangTabs}</div>
-      <div class="method"><div class="method-head"><span class="method-name">${esc(approachName(current))}</span>
-        <span class="pill">${esc(LANG_LABEL[STATE.lang]||STATE.lang)}</span>
-        ${hintSol&&hintSol.complexity?`<span class="pill">${esc(hintSol.complexity)}</span>`:''}</div>
-        <div class="method-body"><pre class="code">${esc(hintSol?.code||hintCodeFor(current,STATE.lang))}</pre></div></div></div>`:'';
     return `<div class="sec"><h4>提示（逐级解锁）</h4>
-      <div class="hintline" style="margin:-4px 0 12px">先自己想，再点开下一级。L1 只指方向，L4 会给出参考代码。</div>
-      <div class="htree"><div class="hbranches">${branches}</div></div></div>${codeSec}`;
+      <div class="hintline" style="margin:-4px 0 12px">先选解法与参考代码语言，再往下逐级解锁；L1 只指方向，L4 给出所选语言的参考代码。</div>
+      ${methodChips(chipGroups,current,'hint')}
+      <div class="row-inline" style="margin:2px 0 10px"><span class="hintline">参考代码语言：</span></div>
+      <div class="langtabs">${hintLangTabs}</div>
+      <div class="method"><div class="method-head"><span class="method-name">${esc(approachName(current)||'基础解法')}</span>
+        ${complexity[current]?`<span class="pill">${esc(complexity[current])}</span>`:''}
+        <span class="pill">${esc(LANG_LABEL[STATE.lang]||STATE.lang)}</span>
+        <span class="pill">${shown}/${avail.length} 已解锁</span></div>
+        <div class="method-body">${progress}${kids||'<div class="hintline">该解法还没有提示</div>'}</div></div></div>`;
   }
   if(STATE.tab==='code'){
     if(!groups.length) return '<div class="empty">还没有代码解析</div>';
@@ -2162,7 +2151,9 @@ function bindDetail(p){
   $$('#detail-body [data-hint]').forEach(b=>b.addEventListener('click',()=>{STATE.hintApproach=b.dataset.hint;STATE.hintCode=false;renderDetail(p);}));
   $$('#detail-body [data-code]').forEach(b=>b.addEventListener('click',()=>{STATE.hintCode=true;renderDetail(p);}));
   $$('#detail-body [data-method]').forEach(b=>b.addEventListener('click',()=>{
-    const key=b.dataset.target==='analysis'?'analysisMethod':(b.dataset.target==='code'?'codeMethod':'answerMethod');
+    const key=b.dataset.target==='analysis'?'analysisMethod'
+      :(b.dataset.target==='code'?'codeMethod'
+        :(b.dataset.target==='hint'?'hintApproach':'answerMethod'));
     STATE[key]=b.dataset.method; renderDetail(p);
   }));
   $$('#detail-body [data-unlock]').forEach(b=>b.addEventListener('click',()=>{
