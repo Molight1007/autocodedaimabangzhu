@@ -2,6 +2,7 @@
 
 回归点：solution_plan v4 要求留退路，但旧版主解把「不要换成别的算法」写死，
 导致数论类难题（C 形阵）10 次调用全磨在同一条写不出来的最优解上。
+v5 再修一层：规划不给退路 / 模型把最优解写在第一条时，也要有样例级保底。
 本测试用假 service 捕获每轮 prompt，不碰生产库、不调模型。
 """
 
@@ -13,7 +14,7 @@ from unittest.mock import patch
 
 from autocode.app.prep_models import StageFailure
 from autocode.app.prep_service import SolutionStageMixin
-from autocode.app.solutions import build_core
+from autocode.app.solutions import build_core, pick_approaches, sample_fallback_hint
 
 
 class _Result:
@@ -151,6 +152,95 @@ class TestAgentFallback(unittest.TestCase):
         self.assertGreaterEqual(len(prompts), 3)
         self.assertIn("换思路", prompts[2])
         self.assertIn("退路", prompts[2])
+
+    def test_两次交卷失败即提前切换(self) -> None:
+        from autocode.app import code_agent
+
+        prompts: List[str] = []
+        steps = {"n": 0}
+
+        class Svc:
+            client = None
+
+            def _chat(self, template: str, user: str, **kwargs: Any) -> _Result:
+                prompts.append(user)
+                steps["n"] += 1
+                return _Result(json_obj={"action": "final", "code": "print(4)"})
+
+        problem = {"id": 1, "statement_md": "题面"}
+        spec: Dict[str, Any] = {"checker_type": "exact"}
+        samples = [{"input": "0 2\n", "output": "25\n"}]
+        with patch.object(code_agent, "judge") as j:
+            j.code_integrity_issue.return_value = None
+            j.run_solution.side_effect = [
+                type("B", (), {"all_accepted": False, "runs": [], "failures": [],
+                               "compile_error": "", "max_elapsed_ms": 1})(),
+                type("B", (), {"all_accepted": False, "runs": [], "failures": [],
+                               "compile_error": "", "max_elapsed_ms": 1})(),
+                type("B", (), {"all_accepted": True,
+                               "runs": [{"accepted": True}],
+                               "compile_error": "", "max_elapsed_ms": 1})(),
+            ]
+            code_agent.solve(
+                Svc(), problem, spec, samples, lang="python", max_steps=8,
+                hint="数学：数论推导", fallback_hint="暴力枚举：按样例规模枚举",
+            )
+        # max_steps=8 的常规切换点是第 5 步，但两次 final 失败后第 3 步就该换。
+        self.assertIn("换思路", prompts[2])
+        self.assertIn("print(4)", prompts[2])  # 失败代码要带进上下文
+
+
+class TestApproachRoles(unittest.TestCase):
+    def test_按_role_选最优与退路_不看顺序(self) -> None:
+        approaches = [
+            {"name": "数学", "role": "optimal", "idea": "推导公式", "complexity": "O(1)"},
+            {"name": "暴力", "role": "fallback", "idea": "小规模枚举", "complexity": "O(n^3)"},
+            {"name": "前缀和", "role": "middle", "idea": "优化", "complexity": "O(n)"},
+        ]
+        best, fallback = pick_approaches(approaches)
+        self.assertEqual(best["name"], "数学")
+        self.assertEqual(fallback["name"], "暴力")
+        # 模型把最优写在第一条也一样选得出来
+        best, fallback = pick_approaches(list(reversed(approaches)))
+        self.assertEqual(best["name"], "数学")
+        self.assertEqual(fallback["name"], "暴力")
+
+    def test_没有_role_时保持旧的顺序约定(self) -> None:
+        approaches = [{"name": "暴力", "idea": "", "complexity": ""},
+                      {"name": "数学", "idea": "", "complexity": ""}]
+        best, fallback = pick_approaches(approaches)
+        self.assertEqual(best["name"], "数学")
+        self.assertEqual(fallback["name"], "暴力")
+
+    def test_只有一条思路时用合成样例退路(self) -> None:
+        from autocode.app import prep_chain
+
+        hint = sample_fallback_hint()
+        self.assertIn("枚举上界由读入的数据决定", hint)
+        self.assertIn("禁止按输入值查表", hint)
+
+        svc = type("S", (), {
+            "enable_llm_extras": True,
+            "store": type("Store", (), {
+                "load_references": staticmethod(lambda _pid: {}),
+                "save_references": lambda self, _pid, refs: None,
+            })(),
+            "_note": lambda self, msg: None,
+        })()
+        problem = {"id": 1, "statement_md": "题面"}
+        spec: Dict[str, Any] = {"checker_type": "exact"}
+        samples = [{"input": "0 2\n", "output": "25\n"}]
+        captured: Dict[str, Any] = {}
+
+        def fake_build_core(_service: Any, *_args: Any, **kwargs: Any) -> Dict[str, Any]:
+            captured.update(kwargs)
+            return {"python/reference": type("Artifact", (), {})()}
+
+        with patch("autocode.app.prep_chain.plan", return_value=[
+            {"name": "数学", "role": "optimal", "idea": "推导", "complexity": "O(1)"},
+        ]), patch("autocode.app.prep_chain.build_core", side_effect=fake_build_core):
+            prep_chain.stage_references_core(svc, problem, spec, samples)
+        self.assertEqual(captured["fallback_hint"], hint)
 
 
 if __name__ == "__main__":

@@ -62,11 +62,15 @@ def _parse_approaches(result: Any) -> Tuple[List[Dict[str, str]], str]:
         name = str(item.get("name") or "").strip()
         if not name or any(a["name"] == name for a in approaches):
             continue
+        role = str(item.get("role") or "").strip().lower()
+        if role not in ("optimal", "fallback", "middle"):
+            role = "middle"
         approaches.append(
             {
                 "name": name,
                 "idea": str(item.get("idea") or "").strip(),
                 "complexity": str(item.get("complexity") or "").strip(),
+                "role": role,
             }
         )
     return approaches, str(obj.get("single_reason") or "").strip()
@@ -105,8 +109,41 @@ def plan(service: Any, problem: Dict[str, Any], spec: Dict[str, Any]) -> List[Di
             service._note(f"补充解法清单失败，沿用第一次结果：{str(exc)[:100]}")
 
     if len(approaches) < 2:
-        service._note(f"本题只产出一种解法（{reason or '模型未给出第二解'}）")
+        service._note(f"本题只产出一种解法（{reason or '模型未给出第二条能过上界的思路'}）")
     return approaches[:4]
+
+
+def pick_approaches(approaches: List[Dict[str, str]]) -> Tuple[Optional[Dict[str, str]], Optional[Dict[str, str]]]:
+    """按 `role` 选主解与样例级退路，不再靠模型是否按"最容易→最优"排序。
+
+    旧版直接取 `approaches[-1]` 当最优、`approaches[0]` 当退路，模型一旦把
+    「数学公式」写在第一条，退路就会反过来变成更难的那条——规划阶段留的退路等于没留。
+    现在优先读显式 `role`，缺失时才退回旧的顺序约定。
+    """
+    if not approaches:
+        return None, None
+    optimal = next((a for a in approaches if a.get("role") == "optimal"), None) or approaches[-1]
+    fallback = next((a for a in approaches if a.get("role") == "fallback"), None)
+    if fallback is None:
+        others = [a for a in approaches if a is not optimal]
+        fallback = others[0] if others else None
+    return optimal, fallback
+
+
+def sample_fallback_hint() -> str:
+    """规划没给退路时的兜底：一份只对样例规模正确、但必须从输入算出的程序。
+
+    只用于**参考解阶段**（门是题面样例），不冒充能过题面上界。
+    明确禁止 `if input == ...: print(样例输出)` 这种查表，否则样例能过、
+    后面造数据时 oracle 全是错的（真实事故：主解特判样例，datasets 全废）。
+    """
+    return (
+        "样例级暴力/模拟：严格按题面定义，对样例规模直接枚举或模拟所有情况，"
+        "枚举上界由读入的数据决定（如 n+2），必须根据输入计算答案；"
+        "禁止按输入值查表、禁止硬编码样例输出、禁止 if 输入等于样例就打印答案。"
+        "本阶段只要求 1~3 组题面样例逐字通过，不要求通过题面最大数据范围。"
+        "写完先把每组样例的中间量核对一遍，再交完整程序。"
+    )
 
 
 def _tag(artifact: Any, approach: Optional[Dict[str, str]]) -> None:
@@ -232,11 +269,10 @@ def build_extras(
     approaches = getattr(service, "_approaches", None)
     if approaches is None:
         approaches = plan(service, problem, spec) if getattr(service, "enable_llm_extras", True) else []
-    # 规划按「最容易想到 → 最优」排序：主解与 cpp 用**最优**那条（能过数据上界），
-    # 备选解用中间思路。旧代码把 approaches[0]（最容易 = 暴力）当主解标签，
-    # 于是三份解全是暴力，n=1e3 就超时，stress 层永远造不出数据。
-    best = approaches[-1] if approaches else None
-    others = approaches[:-1] if len(approaches) > 1 else []
+    # 主解与 cpp 用**最优**那条（能过数据上界），备选解用其余思路。
+    # 不再靠数组位置猜角色：规划模板 v5 起带 `role`，顺序错乱也不会把暴力当最优。
+    best, _fallback = pick_approaches(approaches)
+    others = [a for a in approaches if a is not best]
 
     if compiler_report().get("cpp") is not None:
         try:

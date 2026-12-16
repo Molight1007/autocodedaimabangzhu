@@ -16,7 +16,8 @@ from . import artifact_gate, cross_service
 from .hint_service import run_hints_stage
 from .prep_models import STAGE_HINTS, StageFailure, StageRecord
 from .solutions import (
-    _hint, _tag, build_core, build_extras, explain, mark_primary, plan, similar_local,
+    _hint, _tag, build_core, build_extras, explain, mark_primary, pick_approaches,
+    plan, sample_fallback_hint, similar_local,
 )
 
 #: 流程版本号：**改了提示词模板或阶段编排就 +1**。它参与 `fingerprint()`，
@@ -25,7 +26,9 @@ from .solutions import (
 #: v3（2026-12-12）：参考解提示词改为「先定读入、允许退化路线、输出前自检」，写不出时兜底换 pro。
 #: v4（2026-12-15）：主解换 pro 时同步换「退路思路」，agent 后半段也切退路；
 #:   修掉「规划要求留退路、实现又禁止换算法」导致难题 10 次调用死磕同一条最优解的问题。
-FLOW_VERSION = 4
+#: v5（2026-12-16）：退路不再靠数组顺序猜——规划显式标 role；没有退路时合成一份
+#:   「只保证样例正确、但必须从输入计算」的保底解，agent 连续两次 final 失败即提前切换。
+FLOW_VERSION = 5
 
 
 def stage_references_core(
@@ -68,14 +71,16 @@ def stage_references_core(
         except Exception as exc:  # noqa: BLE001 - 规划失败不该阻断主链
             service._note(f"解法规划失败，主解自由发挥：{str(exc)[:100]}")
     service._approaches = approaches
-    best = approaches[-1] if approaches else None
-    # 规划按「最容易想到 → 最优」排序：approaches[0] 就是写得更出来的退路。
-    # 主解先用最优解，反复写不出来时换这条（见 prep_solution.switch_approach）。
-    fallback = approaches[0] if len(approaches) > 1 else None
+    best, fallback = pick_approaches(approaches)
+    # 规划可能只给一条「能过上界」的思路，却没有样例级退路；agent 只有样例门，
+    # 没有退路就会一直死磕推导。这里补一份通用保底（禁止查表/硬编码样例输出）。
+    fallback_text = _hint(fallback) if fallback else sample_fallback_hint()
+    if not fallback:
+        service._note("规划没给样例级退路，已合成一份按题面枚举的保底思路")
     refs = build_core(
         service, problem, spec, samples, sample_cases,
         approach_hint=_hint(best) if best else "",
-        fallback_hint=_hint(fallback) if fallback else "",
+        fallback_hint=fallback_text,
     )
     if best and refs.get("python/reference") is not None:
         _tag(refs["python/reference"], best)

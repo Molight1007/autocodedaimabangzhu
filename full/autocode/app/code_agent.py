@@ -98,6 +98,7 @@ def solve(
     base += "\n\n请按交互协议行动：先用 run 试跑，确认后再 final。"
     transcript = ""
     last_error = ""
+    failed_finals = 0
     # 未指定时按步数自动升级：前一半步数用主模型，剩下换 pro（pro 更慢更贵，
     # 只在主模型已经绕不出来时才值得）。
     auto_model = escalation_for(getattr(service, "client", None))
@@ -105,14 +106,19 @@ def solve(
     switched = False
     for step in range(1, max_steps + 1):
         use_model = model or (auto_model if (auto_model and step >= switch_at) else "")
-        # 走到后半段仍没成功：明确要求放弃最优思路、改按退路重写。
-        # 盲写阶段已经证明最优解写不出来，agent 不该继续在同一条路上试跑。
-        if fallback_hint and step == switch_at and not switched:
+        # 两条触发线：走到后半段，或已经两次 final 都判 WA。
+        # 旧版只在 step == switch_at 切一次；模型若前半段连续交卷失败，
+        # 剩下几步仍在同一条死路上试跑，正是"references 连续多次不过"的成因。
+        should_switch = fallback_hint and not switched and (
+            step >= switch_at or failed_finals >= 2
+        )
+        if should_switch:
             switched = True
             transcript += (
                 "\n\n### 换思路\n"
-                "前面按最优思路的试跑都没能通过样例。从这一步起**放弃那条思路**，"
-                "改按上面「退路」写一份完整程序：可以慢，但必须正确并通过样例。"
+                "前面按最优思路的试跑/交卷都没能通过样例。从这一步起**放弃那条思路**，"
+                "改按上面「退路」写一份完整程序：可以只对样例规模正确、可以慢，"
+                "但必须从输入计算并通过全部样例，禁止查表或硬编码样例输出。"
                 "先把样例里给的具体数字手工核对清楚再写。"
             )
             if hasattr(service, "_note"):
@@ -153,7 +159,13 @@ def solve(
                     verification_level="cross_verified",
                 )
             last_error = judge.failure_hint(batch, cases=cases)
-            transcript += f"\n\n### 第 {step} 步：final 未通过\n{last_error[:1500]}"
+            failed_finals += 1
+            # 把失败代码摘要带进上下文：只说"错了"而不给原代码，换思路时
+            # 模型不知道自己错在哪一段，下一轮往往只是同一思路换变量名。
+            transcript += (
+                f"\n\n### 第 {step} 步：final 未通过\n{last_error[:1500]}"
+                f"\n本次提交的代码（前 2500 字）：\n{code[:2500]}\n（代码结束）"
+            )
             continue
         transcript += f"\n\n### 第 {step} 步：无法识别的动作 {action!r}，请用 run 或 final。"
     raise StageFailure(STAGE_REFERENCES, f"agent({lang}) {max_steps} 步内未交出通过样例的解", detail=last_error[:500])
