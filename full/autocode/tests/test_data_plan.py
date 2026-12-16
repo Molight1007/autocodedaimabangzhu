@@ -426,6 +426,65 @@ class TestLineNotes(unittest.TestCase):
         self.assertFalse(self.ln.is_current_notes({"v": 2, "lines": []}))
         self.assertFalse(self.ln.is_current_notes(None))
 
+    def test_generate_covers_each_language_and_method(self) -> None:
+        """回归：旧版只给 python 出解析，UI 切到 C++ / C 就没内容。"""
+        from types import SimpleNamespace
+
+        from autocode.app import line_notes
+
+        class FakeStore:
+            def __init__(self) -> None:
+                self.saved: list[tuple[int, str, str]] = []
+
+            def has_line_notes(self, pid: int, lang: str, role: str) -> bool:
+                return False
+
+            def save_line_notes(self, pid: int, lang: str, role: str, payload: Any) -> None:
+                self.saved.append((pid, lang, role))
+
+        class FakeService:
+            def __init__(self) -> None:
+                self.store = FakeStore()
+                self.tags: list[str] = []
+                self.notes: list[str] = []
+
+            def _chat(self, template: Any, body: str, *, tag: str, **kwargs: Any) -> Any:
+                self.tags.append(tag)
+                self.assert_language_in_body(body)
+                lines = [{"n": i, "explain": f"第{i}行"} for i in range(1, 6)]
+                return SimpleNamespace(json_obj={"summary": "s", "lines": lines})
+
+            @staticmethod
+            def assert_language_in_body(body: str) -> None:
+                assert "## 目标语言" in body
+
+            def _note(self, text: str) -> None:
+                self.notes.append(text)
+
+        service = FakeService()
+        refs = {
+            f"{lang}/{role}": SimpleNamespace(
+                lang=lang, role=role, approach=approach,
+                complexity="O(n)", code=self.CODE, verified=1, line_notes="",
+            )
+            for lang, role, approach in (
+                ("python", "reference", "模拟"),
+                ("python", "alt1", "二分"),
+                ("cpp", "reference", "模拟"),
+                ("c", "reference", "模拟"),
+            )
+        }
+        count = line_notes.generate(service, {"id": 7, "statement_md": "题面"}, {}, refs)
+        self.assertEqual(count, 4)
+        self.assertEqual(
+            sorted(service.store.saved),
+            [(7, "c", "reference"), (7, "cpp", "reference"),
+             (7, "python", "alt1"), (7, "python", "reference")],
+        )
+        self.assertTrue(all("_" in tag for tag in service.tags))
+        self.assertTrue(any("7_python_" in tag for tag in service.tags))
+        self.assertTrue(any("7_cpp_" in tag for tag in service.tags))
+
 
 class TestNotesTokenBudget(unittest.TestCase):
     """逐行解析要覆盖 40~50 行，4096 会被必然截断、白烧一次重试；钉住下限。"""

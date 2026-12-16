@@ -1806,6 +1806,18 @@ function detailBody(p,groups,langs){
     const all=p.hints||[];
     if(!all.length) return '<div class="empty">还没有提示</div>';
     const LEVEL={2:'L2 · 算法',3:'L3 · 步骤',4:'L4 · 参考代码'};
+    const LANG_ORDER=['python','cpp','c','java'];
+    const verified=(p.solutions||[]).filter(s=>s.role==='reference'&&s.verified);
+    const hintLangs=LANG_ORDER.filter(l=>verified.some(s=>s.lang===l));
+    if(hintLangs.length && !hintLangs.includes(STATE.lang)) STATE.lang=hintLangs[0];
+    /* 提示正文是语言无关的中文思路；只有 L4 参考代码按语言切换。
+       优先取同一解法名的该语言参考解，没有就退回该语言的已验证主解。 */
+    const hintCodeFor=(approach,lang)=>{
+      const exact=verified.find(s=>s.lang===lang&&s.approach===approach);
+      const any=verified.find(s=>s.lang===lang);
+      const legacy=all.find(h=>h.level===4&&h.approach===approach);
+      return (exact||any)?.code||legacy?.content||'';
+    };
     /* 根节点：新数据是 level 0；旧数据没有 0，用 L1 顶替并从分支里移除 */
     let rootHint=all.find(h=>h.level===0);
     let rest=all.filter(h=>h.level>0);
@@ -1853,7 +1865,9 @@ function detailBody(p,groups,langs){
       const kids=avail.map(lv=>{
         const label=lv===1?'L1 · 方向':(LEVEL[lv]||`L${lv}`);
         if(lv<=unlocked){
-          const body=lv===4?`<pre class="hint-code">${esc(text[lv])}</pre>`:`<p>${esc(text[lv])}</p>`;
+          const body=lv===4
+            ? `<div class="hintline" style="margin-bottom:6px">当前语言：${esc(LANG_LABEL[STATE.lang]||STATE.lang)}（可在下方切换）</div><pre class="hint-code">${esc(hintCodeFor(n,STATE.lang)||text[lv])}</pre>`
+            : `<p>${esc(text[lv])}</p>`;
           return `<div class="hint-open"><div class="hint-head"><span class="hint-level">${label}</span>${badge[lv]||''}</div>${body}</div>`;
         }
         if(lv===next)
@@ -1875,15 +1889,18 @@ function detailBody(p,groups,langs){
         ${open?`<div class="hchildren">${progress}${kids||'<div class="hintline">该解法还没有提示</div>'}</div>`:''}
       </div>`;
     }).join('');
-    /* 参考代码：同一批已验证解法按语言全列出来（Python / C++ / C / Java 各一份）。
-       提示本身只讲思路不写代码，代码放在这里供对照，避免学生把提示当抄写本。 */
-    const refSols=(p.solutions||[]).filter(s=>s.role==='reference'&&s.verified);
-    const codeSec=refSols.length?`<div class="sec" style="margin-top:14px"><h4>参考代码（多语言对照）</h4>
-      <div class="hintline" style="margin-bottom:8px">同一种解法在不同语言下的已验证实现。展开对照即可，注意各语言的读入方式差异。</div>
-      ${refSols.map(s=>`<details style="margin-top:6px"><summary style="cursor:pointer;font-size:13px">
-        <span class="pill">${esc(LANG_LABEL[s.lang]||s.lang)}</span>
-        <span class="hintline">${esc(s.approach||'')}${s.complexity?' · '+esc(s.complexity):''}</span></summary>
-        <pre class="code" style="margin-top:8px">${esc(s.code)}</pre></details>`).join('')}</div>`:'';
+    /* 参考代码按语言切换：L1~L3 是中文思路，跟语言无关；这里只切 L4 的实现。
+       旧库里 L4 只存了一份代码，这里优先用题目详情里的多语言已验证解。 */
+    const hintLangTabs=LANG_ORDER.map(l=>`<button class="langtab ${STATE.lang===l?'active':''}"
+      data-lang="${l}" ${hintLangs.includes(l)?'':'disabled'}>${LANG_LABEL[l]}</button>`).join('');
+    const hintSol=verified.find(s=>s.lang===STATE.lang&&s.approach===current)||verified.find(s=>s.lang===STATE.lang);
+    const codeSec=hintLangs.length?`<div class="sec" style="margin-top:14px"><h4>参考代码（按语言切换）</h4>
+      <div class="hintline" style="margin:-4px 0 10px">L1~L3 是中文思路，与语言无关；切换语言只改变 L4 参考代码。各语言读入方式不同，别照搬。</div>
+      <div class="langtabs">${hintLangTabs}</div>
+      <div class="method"><div class="method-head"><span class="method-name">${esc(approachName(current))}</span>
+        <span class="pill">${esc(LANG_LABEL[STATE.lang]||STATE.lang)}</span>
+        ${hintSol&&hintSol.complexity?`<span class="pill">${esc(hintSol.complexity)}</span>`:''}</div>
+        <div class="method-body"><pre class="code">${esc(hintSol?.code||hintCodeFor(current,STATE.lang))}</pre></div></div></div>`:'';
     return `<div class="sec"><h4>提示（逐级解锁）</h4>
       <div class="hintline" style="margin:-4px 0 12px">先自己想，再点开下一级。L1 只指方向，L4 会给出参考代码。</div>
       <div class="htree"><div class="hbranches">${branches}</div></div></div>${codeSec}`;
@@ -1892,14 +1909,25 @@ function detailBody(p,groups,langs){
     if(!groups.length) return '<div class="empty">还没有代码解析</div>';
     if(!groups.some(g=>g.name===STATE.codeMethod)) STATE.codeMethod=groups[0].name;
     const g=pickMethod(groups,STATE.codeMethod);
-    const sol=g.solutions.find(s=>s.line_notes)||g.solutions.find(s=>s.lang==='python')||g.solutions[0];
-    return `<div class="sec"><h4>代码解析（选择一种解法）</h4>
+    const LANG_ORDER=['python','cpp','c','java'];
+    /* 与「答案」页同一套语言选择：有已验证解就能切；灰掉只表示该语言没有参考解。
+       老题只有 Python 逐行解析——其它语言先显示原代码 + 补齐提示，重跑生成/enrich 后变逐行对照。 */
+    const available=LANG_ORDER.filter(l=>g.solutions.some(s=>s.lang===l));
+    const noted=LANG_ORDER.filter(l=>g.solutions.some(s=>s.lang===l&&s.line_notes));
+    const curLang=noted.includes(STATE.lang)?STATE.lang
+      :(available.includes(STATE.lang)?STATE.lang:(noted[0]||available[0]||g.solutions[0].lang));
+    const sol=g.solutions.find(s=>s.lang===curLang)||g.solutions[0];
+    const langTabs=LANG_ORDER.map(l=>`<button class="langtab ${curLang===l?'active':''}"
+      data-lang="${l}" ${available.includes(l)?'':'disabled'}>${LANG_LABEL[l]}${noted.includes(l)?'':' *'}</button>`).join('');
+    return `<div class="sec"><h4>代码解析（选择解法与语言）</h4>
       ${methodChips(groups,g.name,'code')}
+      <div class="langtabs">${langTabs}</div>
       <div class="method"><div class="method-head"><span class="method-name">${esc(g.name)}</span>
         <span class="pill">${esc(LANG_LABEL[sol.lang]||sol.lang)}</span>
         ${sol.verified?'<span class="pill green">已验证</span>':'<span class="pill red">未通过</span>'}</div>
-        <div class="method-body">${sol.line_notes?renderLineNotes(sol.line_notes):'<span class="hintline">该解法还没生成逐行解析（命令行跑 enrich 可补齐）</span>'}</div></div>
-      <div class="hintline" style="margin-top:10px">左侧代码取自已验证的参考解（模型不改写代码），右侧是对应每一行的讲解；重新生成后才会出现逐行对照。</div></div>`;
+        <div class="method-body">${sol.line_notes?renderLineNotes(sol.line_notes)
+          :`<div class="hintline" style="margin-bottom:8px">该语言这份解法还没生成逐行讲解，下面是已验证原代码；重新生成或命令行跑 enrich 可补齐。</div><pre class="code">${esc(sol.code||'')}</pre>`}</div></div>
+      <div class="hintline" style="margin-top:10px">左侧代码取自对应语言的已验证参考解（模型不改写代码），右侧是逐行讲解；不同语言的读入与实现细节分开讲。带 * 的语言只有代码、尚无逐行讲解。</div></div>`;
   }
   return dataView(p);
 }

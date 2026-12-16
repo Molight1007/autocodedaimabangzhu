@@ -127,6 +127,14 @@ class ArtifactGateTest(unittest.TestCase):
     def test_notes_on_brute_are_not_required(self) -> None:
         self.assertEqual(self.issues(), [])
 
+    def test_other_languages_also_need_notes(self) -> None:
+        """界面已支持按语言切换：只有 Python 有逐行解析的旧产物必须判过期。"""
+        self._ref(role="reference", approach="模拟", lang="cpp", notes=None)
+        self._ref(role="reference", approach="模拟", lang="c", notes=_notes())
+        issues = self.issues()
+        self.assertTrue(any("逐行代码解析 3/4 份" in item for item in issues), issues)
+        self.assertTrue(any("cpp/模拟" in item for item in issues), issues)
+
     # ── 提示 ────────────────────────────────────────────────────────────────
     def test_missing_root_hint_fails(self) -> None:
         self.db.execute("DELETE FROM hints WHERE level=0")

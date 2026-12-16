@@ -22,7 +22,7 @@ import json
 from typing import Any, Dict, List, Optional
 
 from .data_plan import MIN_TOTAL
-from .line_notes import MAX_METHODS, MIN_COVERAGE, is_current_notes
+from .line_notes import MAX_METHODS, NOTE_LANGS, RANK, MIN_COVERAGE, is_current_notes
 from .prep_models import STAGE_ARTIFACTS, StageFailure
 from .solutions import same_structure
 
@@ -125,31 +125,39 @@ def audit(
             + (f"：{methods[0]}" if methods else "")
         )
 
-    # 代码解析：每种可切换解法各一份逐行对照（cpp 不单独出解析，与 line_notes.generate 同口径）
+    # 代码解析：每种「语言 × 解法」各一份逐行对照，与 line_notes.generate 同口径。
+    # 旧版只查 Python，界面加了语言切换后 C++ / C 会显示空页，这里必须跟着改。
     if full:
-        shown = set(methods)
-        py = [
-            row for row in sorted(refs, key=lambda r: str(r.get("role") or ""))
-            if str(row.get("lang") or "") == "python"
-            and str(row.get("approach") or "").strip() in shown
-            and int(row.get("verified") or 0)
-        ]
-        # 口径必须与 `line_notes.generate` 一致：它按**解法名去重**后每名生成一份。
-        # 旧代码按 python 解法的条数算（备选解与暴力解同属「暴力枚举」会重复计数），
-        # 于是永远差 1~2 份、`teaching_complete` 永远 False、artifact_version 一直停在 0，
-        # 界面把已完成的题显示成「旧版」。
-        wanted_names = {
-            str(row.get("approach") or "").strip() for row in py
+        needed: List[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        per_lang: Dict[str, int] = {}
+        for row in sorted(refs, key=lambda r: (RANK.get(str(r.get("role") or ""), 5),
+                                               str(r.get("approach") or ""),
+                                               str(r.get("lang") or ""))):
+            lang = str(row.get("lang") or "")
+            name = str(row.get("approach") or "").strip()
+            # 暴力解只是兜底，界面不要求它的逐行解析（与旧口径一致）
+            if lang not in NOTE_LANGS or str(row.get("role") or "") == "brute":
+                continue
+            if not int(row.get("verified") or 0):
+                continue
+            if per_lang.get(lang, 0) >= MAX_METHODS or (lang, name) in seen:
+                continue
+            seen.add((lang, name))
+            per_lang[lang] = per_lang.get(lang, 0) + 1
+            needed.append((lang, name))
+        want = len(needed) if strict else 0
+        done = {
+            (str(row.get("lang") or ""), str(row.get("approach") or "").strip())
+            for row in refs if _notes_ok(row.get("line_notes_json"))
         }
-        want = min(len(wanted_names), MAX_METHODS) if strict else 0
-        done_names = {
-            str(row.get("approach") or "").strip()
-            for row in py
-            if _notes_ok(row.get("line_notes_json"))
-        }
-        got = len(done_names & wanted_names) if want else 0
+        got = len([pair for pair in needed if pair in done]) if want else 0
         if want and got < want:
-            issues.append(f"逐行代码解析 {got}/{want} 份（其余仍是旧版整段讲解或未生成）")
+            missing = [f"{lang}/{name}" for lang, name in needed if (lang, name) not in done]
+            issues.append(
+                f"逐行代码解析 {got}/{want} 份"
+                f"（缺 {'、'.join(missing[:3])}；其余仍是旧版整段讲解或未生成）"
+            )
 
     # 提示：L1 通用 + 每种解法的 L2/L3
     if full:
