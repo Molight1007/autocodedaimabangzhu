@@ -270,6 +270,24 @@ class TestJobPersistence(ApiCase):
 
         self.assertEqual(start_generate({"id": 999}).get("error"), "题目不存在")
 
+    def test_网页任务始终带_force_失败题可重跑(self) -> None:
+        """失败题在网页点「生成」必须真跑，不能被 CLI 失败护栏挡回来。"""
+        from autocode.app import jobs
+
+        pid = self._seed("failed")
+        job_id = self._insert_job(pid)
+        fake = type("Proc", (), {"pid": 4242, "poll": staticmethod(lambda: None)})()
+        with patch.object(jobs, "_popen", return_value=fake) as popen, \
+             patch.object(jobs, "RUNNING", {}):
+            ok = jobs._spawn(
+                self.db, problem_id=pid, budget=30, job_id=job_id,
+                root=Path(self._tmp.name), log_dir=Path(self._tmp.name),
+            )
+        self.assertTrue(ok)
+        argv = popen.call_args.args[0]
+        self.assertIn("--force", argv)
+        self.assertIn(str(pid), argv)
+
 
 if __name__ == "__main__":
     unittest.main()

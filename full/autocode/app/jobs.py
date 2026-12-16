@@ -274,6 +274,10 @@ def _spawn(
                 sys.executable, "-m", "autocode.cli", "generate",
                 "--problem-id", str(problem_id), "--budget", str(budget),
                 "--job-id", str(job_id), "--quiet",
+                # 网页点「生成」就是一次显式重跑意图；CLI 的失败护栏只防命令行误操作。
+                # 旧版这里不传 --force，失败题在网页上永远被拒绝，界面却只显示旧错误，
+                # 用户以为修复没生效（实测 #30 连点两次都在 1 秒内失败）。
+                "--force",
             ],
             cwd=str(root), stdout=log, stderr=log,
         )
