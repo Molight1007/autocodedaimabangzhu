@@ -1132,9 +1132,12 @@ function methodGroups(p){
 /* 解法选择器：同一份数据在「答案/解析/代码解析」三页都要能按方法切换 */
 function methodChips(groups,current,target){
   if(!groups.length) return '';
+  /* 提示页按钮只放解法名：复杂度常是一整段「n 是…、L 是…、V 是…」的解释，
+     塞进小按钮既挤又像在提示答案。其余页面（答案/解析/代码）照旧显示。 */
+  const showCx = target !== 'hint';
   return `<div class="mchips">${groups.map(g=>`<button class="mchip ${g.name===current?'active':''}"
     data-method="${esc(g.name)}" data-target="${target}">
-    <span>${esc(g.name||'未标注方法')}</span>${g.complexity?`<span class="cx">${esc(g.complexity)}</span>`:''}</button>`).join('')}</div>
+    <span>${esc(g.name||'未标注方法')}</span>${showCx&&g.complexity?`<span class="cx">${esc(g.complexity)}</span>`:''}</button>`).join('')}</div>
     <div class="hintline" style="margin:-6px 0 12px">方法名与复杂度为模型自述；本地只验证代码能否通过全部测试数据，并剔除「只是换壳」或「声称更优但循环嵌套没降」的解法。</div>`;
 }
 function pickMethod(groups,name){
