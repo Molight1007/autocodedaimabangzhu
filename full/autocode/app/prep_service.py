@@ -156,6 +156,10 @@ class PrepService(LlmStageMixin, SolutionStageMixin):
         self.core_agent_steps = 8
         # 增强链是否真的全部补齐（由库里的产物审计决定，不是"我跑过了"）。
         self.teaching_complete = False
+        # 参赛模式：prepare 只生成内容、不对外发布（保持 preparing / 不盖版本号），
+        # 等 cmd_generate 把全部语言与解析补齐后由 contest_generation.finalize 一次性盖章。
+        # 默认 False ⇒ 完整版行为完全不变。
+        self.defer_publish = False
         # 进度回调（可选）：精简版用它把「当前阶段」写进任务表；默认 None ⇒ 旧行为不变。
         self.progress_cb = progress_cb
 
@@ -254,11 +258,14 @@ class PrepService(LlmStageMixin, SolutionStageMixin):
             )
 
             # 主链走完 = 数据已就绪。先落 prepared，教学材料随后补，补不上不影响它。
-            self.store.update_problem(
-                pid, status=STATUS_PREPARED, failed_stage=None,
-                tier=spec.get("tier") or "A",
-                lang_available=",".join(available_langs()),
-            )
+            # 参赛模式例外：此时只有一份主解，先别对外发布，等全语言/全解析补齐后
+            # 由 finalize 一次性盖章，避免用户看到「先旧版再升级」的中间态。
+            if not self.defer_publish:
+                self.store.update_problem(
+                    pid, status=STATUS_PREPARED, failed_stage=None,
+                    tier=spec.get("tier") or "A",
+                    lang_available=",".join(available_langs()),
+                )
             self.teaching_complete = run_enrichment(
                 self, report, problem, spec, samples, generator_code, refs, pid, fp_spec
             )
@@ -267,16 +274,18 @@ class PrepService(LlmStageMixin, SolutionStageMixin):
             self._run_stage(report, STAGE_ARTIFACTS, artifact_gate.gate_stage, self, pid,
                             source_hash=fp_spec)
             keep_version = int(problem.get("artifact_version") or 0)
-            self.store.update_problem(
-                pid,
-                status=STATUS_PREPARED,
-                failed_stage=None,
-                tier=spec.get("tier") or "A",
-                lang_available=",".join(available_langs()),
-                artifact_version=ARTIFACT_VERSION
-                if (self.enable_llm_extras and self.enable_teaching and self.teaching_complete)
-                else keep_version,
-            )
+            # 参赛模式不在这里盖章/发布：全部语言与解析要等 cmd_generate 补齐后统一验收。
+            if not self.defer_publish:
+                self.store.update_problem(
+                    pid,
+                    status=STATUS_PREPARED,
+                    failed_stage=None,
+                    tier=spec.get("tier") or "A",
+                    lang_available=",".join(available_langs()),
+                    artifact_version=ARTIFACT_VERSION
+                    if (self.enable_llm_extras and self.enable_teaching and self.teaching_complete)
+                    else keep_version,
+                )
             report.ok = True
         except BudgetExhausted as exc:
             report.failed_stage = "budget"

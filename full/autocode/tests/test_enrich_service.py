@@ -67,7 +67,7 @@ class FakeService:
         self.tags.append(tag)
         return SimpleNamespace(json_obj=self.chat_payload)
 
-    def _build_solution(self, problem, spec, samples, *, lang, role, template, cases, attempts):
+    def _build_solution(self, problem, spec, samples, *, lang, role, template, cases, attempts, approach_hint=""):
         return RefArtifact(
             lang=lang,
             role=role,
@@ -287,6 +287,117 @@ class TestMethodRetry(EnrichCase):
         flags = json.loads(rows[0][0])["quality_flags"]
         self.assertNotIn("方法「模拟法」解析缺失", flags, "已补齐的旧标记必须清掉")
         self.assertIn("题解包含代码块", flags, "其它来源的人话标记不能被误删")
+
+
+class TestContestLanguageRoles(EnrichCase):
+    """参赛模式补语言：按已有解法逐条补（暴力/备选也要有对应语言版本）。"""
+
+    def test_contest_adds_every_existing_role(self) -> None:
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            for role in ("brute", "alt1"):
+                conn.execute(
+                    "INSERT INTO reference_solutions(problem_id, lang, role, code, verified,"
+                    " verification_level, approach, complexity, is_primary, samples_expected, created_at)"
+                    " VALUES(1, 'python', ?, 'x', 0, 'generated', ?, 'O(1)', 0, 1, 'now')",
+                    (role, role),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        with patch.dict(os.environ, {"AUTOCODE_CONTEST_MODE": "1"}, clear=False):
+            result = enrich_service.add_language(FakeService(), self.problem, self.spec, "c")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(set(result["roles"]), {"reference", "brute", "alt1"})
+        rows = self._temp_rows(
+            "SELECT role, verified FROM reference_solutions WHERE problem_id=1 AND lang='c'"
+        )
+        self.assertEqual({r[0] for r in rows}, {"reference", "brute", "alt1"})
+        self.assertEqual({r[0]: r[1] for r in rows}["reference"], 1)
+        # 暴力/备选解同样跑过样例，必须按实际结果记 verified，不能写死 0
+        self.assertEqual({r[0]: r[1] for r in rows}["brute"], 1)
+        self.assertEqual({r[0]: r[1] for r in rows}["alt1"], 1)
+
+    def test_normal_mode_still_only_adds_reference(self) -> None:
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(
+                "INSERT INTO reference_solutions(problem_id, lang, role, code, verified,"
+                " verification_level, approach, complexity, is_primary, samples_expected, created_at)"
+                " VALUES(1, 'python', 'brute', 'x', 0, 'generated', '暴力枚举', 'O(1)', 0, 1, 'now')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with patch.dict(os.environ, {"AUTOCODE_CONTEST_MODE": "0"}, clear=False):
+            result = enrich_service.add_language(FakeService(), self.problem, self.spec, "c")
+        self.assertEqual(result["roles"], ["reference"])
+        rows = self._temp_rows(
+            "SELECT role FROM reference_solutions WHERE problem_id=1 AND lang='c'"
+        )
+        self.assertEqual([r[0] for r in rows], ["reference"])
+
+
+class TestVerifyPendingSolutions(EnrichCase):
+    """存量未验证解回放样例后补标 verified（不调用 LLM）。"""
+
+    def _seed(self, lang: str, role: str, verified: int = 0) -> None:
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(
+                "INSERT INTO reference_solutions(problem_id, lang, role, code, verified,"
+                " verification_level, approach, complexity, is_primary, created_at)"
+                " VALUES(1, ?, ?, 'x', ?, 'reference_only', ?, 'O(1)', 0, 'now')",
+                (lang, role, verified, role),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _batch(accepted: bool, compile_error: str = ""):
+        run = SimpleNamespace(verdict="ac" if accepted else "wa", accepted=accepted)
+        return SimpleNamespace(
+            compile_error=compile_error, all_accepted=accepted, runs=[run]
+        )
+
+    def test_passing_solutions_get_verified(self) -> None:
+        for lang in ("c", "cpp", "java"):
+            self._seed(lang, "brute")
+        with patch.object(enrich_service.judge, "run_solution",
+                          return_value=self._batch(True)) as mock_run:
+            result = enrich_service.verify_pending_solutions(1, self.spec)
+        self.assertEqual(result["checked"], 3)
+        self.assertEqual(result["passed"], 3)
+        self.assertEqual(mock_run.call_count, 3)
+        rows = self._temp_rows(
+            "SELECT lang, verified, verification_level FROM reference_solutions"
+            " WHERE problem_id=1 AND verified=1 AND lang!='python' ORDER BY lang"
+        )
+        self.assertEqual([r[0] for r in rows], ["c", "cpp", "java"])
+        self.assertTrue(all(r[1] == 1 and r[2] == "cross_verified" for r in rows))
+
+    def test_already_verified_and_failing_are_skipped_or_left(self) -> None:
+        # setUp 已预置 python/reference verified=1 → 不进补验
+        self._seed("c", "brute", verified=0)            # 回放不过 → 保持 0
+        with patch.object(enrich_service.judge, "run_solution",
+                          return_value=self._batch(False)):
+            result = enrich_service.verify_pending_solutions(1, self.spec)
+        self.assertEqual(result["checked"], 1)
+        self.assertEqual(result["passed"], 0)
+        self.assertEqual(result["failed"], ["c/brute"])
+        row = self._temp_rows(
+            "SELECT verified FROM reference_solutions WHERE problem_id=1 AND lang='c'"
+        )[0]
+        self.assertEqual(row[0], 0)
+
+    def test_compile_error_left_unverified(self) -> None:
+        self._seed("cpp", "brute")
+        with patch.object(enrich_service.judge, "run_solution",
+                          return_value=self._batch(False, compile_error="g++: error")):
+            result = enrich_service.verify_pending_solutions(1, self.spec)
+        self.assertEqual(result["passed"], 0)
+        self.assertEqual(result["failed"], ["cpp/brute"])
 
 
 if __name__ == "__main__":

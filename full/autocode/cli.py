@@ -8,9 +8,7 @@
 
 from __future__ import annotations
 
-import argparse
-import json
-import sys
+import argparse, json, os, sys
 from pathlib import Path
 from typing import List, Optional, Sequence
 
@@ -123,10 +121,9 @@ def _failed_guard(problem: dict, force: bool) -> Optional[str]:
 def cmd_generate(args) -> int:
     import json as _json
     from .app import jobs
-    from .app.enrich_service import add_language, enrich_problem
+    from .app.enrich_service import add_language, enrich_problem, complete_contest
     from .llm.settings import effective as saved_settings
     from .store.db import get_db
-
     db = get_db()
     row = db.query_one("SELECT * FROM problems WHERE id=?", (int(args.problem_id),))
     if row is None:
@@ -143,20 +140,24 @@ def cmd_generate(args) -> int:
     if busy:
         print(busy)
         return 1
-    # 常用语言：设置页改一次，之后网页/CLI 生成都只写这门语言的代码。
+    # 常用语言：设置页改一次，之后网页/CLI 生成都只写这门语言的代码；参赛版例外生成全部语言。
+    contest = str(os.environ.get("AUTOCODE_CONTEST_MODE") or "").lower() in ("1", "true", "yes", "on")
     preferred = str(getattr(args, "lang", "") or saved_settings().get("preferred_lang") or "python").strip()
-    service = _service(args.budget, getattr(args, "token_cap", 0)); service.preferred_lang = preferred
+    # 参赛模式 defer_publish：prepare 只生成内容，全部语言/解析补齐后由 complete_contest 一次性盖章。
+    service = _service(args.budget, getattr(args, "token_cap", 0)); service.preferred_lang = preferred; service.defer_publish = contest
     report = service.prepare(int(args.problem_id))
     print(_json.dumps(report.to_dict(), ensure_ascii=False, indent=1))
     # prepare 会补 lang_available；必须重读，否则补语言步骤拿的是旧行（lang_available 为空 → 直接跳过）
     problem = dict(db.query_one("SELECT * FROM problems WHERE id=?", (int(args.problem_id),)) or problem)
     if not report.ok:
         from .app.prep_rules import failure_advice
-
         advice = failure_advice(report.failed_stage, report.error)
         if advice:
             print(f"建议：{advice}")
         return 1
+    if contest:
+        print(_json.dumps(complete_contest(db, problem, args.budget), ensure_ascii=False))
+        return 0
     db.execute("UPDATE problems SET status='prepared', failed_stage=NULL WHERE id=?", (problem["id"],))
     post = _service(args.budget); post.preferred_lang = preferred
     # 记账口径：不 prepare 也必须先绑题 + 装 recorder，否则补语言/补解析的调用不落库

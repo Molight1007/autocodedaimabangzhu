@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -231,44 +232,128 @@ def enrich_problem(service: Any, problem: Dict[str, Any], spec: Dict[str, Any]) 
     return {"ok": True, "methods": len(approaches), "notes": notes_done, "flagged": flagged}
 
 
+def _samples_passed(artifact: Any) -> bool:
+    """生成时样例回放是否全过（_build_solution 与 code_agent 都会填这两个计数）。
+
+    不能按 role 猜 verified：暴力/备选解同样跑过样例，只是历史代码写死成 0。
+    """
+    total = int(getattr(artifact, "samples_total", 0) or 0)
+    passed = int(getattr(artifact, "samples_passed", 0) or 0)
+    if total:
+        return passed >= total
+    return bool(getattr(artifact, "verified", 0))
+
+
+def verify_pending_solutions(pid: int, spec: Dict[str, Any]) -> Dict[str, Any]:
+    """对已落库但 verified=0 的解回放样例，全过则补标 verified=1。不调用 LLM。
+
+    参赛模式一次性生成多语言×多解法时，历史版本把非主解一律写成 verified=0，
+    即使代码本来就通过了样例。这条通道纯运行、不烧 token，用来把这类存量补正。
+    """
+    samples = spec.get("samples") or []
+    cases = [
+        {"id": f"s{i}", "input": s.get("input", ""), "expected": s.get("output", "")}
+        for i, s in enumerate(samples, 1)
+    ]
+    if not cases:
+        return {"ok": False, "reason": "无样例，无法补验"}
+    with _db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, lang, role, code FROM reference_solutions"
+            " WHERE problem_id=? AND verified=0 AND code!=''", (pid,)
+        )]
+    checked = passed = 0
+    failed: List[str] = []
+    for row in rows:
+        checked += 1
+        batch = judge.run_solution(
+            row["lang"], row["code"], cases,
+            checker_type=spec.get("checker_type", "exact"),
+            float_eps=float(spec.get("float_eps") or 1e-6),
+        )
+        if not batch.compile_error and batch.all_accepted:
+            with _db() as conn:
+                conn.execute(
+                    "UPDATE reference_solutions SET verified=1, verification_level='cross_verified'"
+                    " WHERE id=?", (row["id"],),
+                )
+            passed += 1
+        else:
+            failed.append(f"{row['lang']}/{row['role']}")
+    return {"ok": True, "checked": checked, "passed": passed, "failed": failed}
+
+
 def add_language(service: Any, problem: Dict[str, Any], spec: Dict[str, Any], lang: str) -> Dict[str, Any]:
+    """补一门语言。参赛模式按本题已有解法逐条补（含暴力/备选），普通模式只补主解。"""
     pid = int(problem["id"])
     samples = spec.get("samples") or []
     cases = [{"id": f"sample{i}", "input": s.get("input", ""), "expected": s.get("output", "")} for i, s in enumerate(samples, 1)]
-    try:
-        artifact = service._build_solution(
-            problem, spec, samples, lang=lang, role="reference",
-            template=prompts.REF_SOLUTION, cases=cases, attempts=6,
-        )
-    except StageFailure:
-        from . import code_agent
-        artifact = code_agent.solve(service, problem, spec, samples, lang=lang, max_steps=6)
-    if not artifact.approach:
-        with _db() as conn:
-            base = conn.execute(
-                "SELECT approach, complexity FROM reference_solutions"
-                " WHERE problem_id=? AND role='reference' AND approach!='' LIMIT 1", (pid,)
-            ).fetchone()
-        if base:
-            artifact.approach, artifact.complexity = base["approach"], base["complexity"] or artifact.complexity
+    contest = str(os.environ.get("AUTOCODE_CONTEST_MODE") or "").lower() in ("1", "true", "yes", "on")
     with _db() as conn:
-        row = conn.execute(
-            "SELECT id FROM reference_solutions WHERE problem_id=? AND lang=? AND role='reference'", (pid, lang)
-        ).fetchone()
-        if row:
-            conn.execute(
-                "UPDATE reference_solutions SET code=?, verified=1, verification_level=?, approach=?,"
-                " complexity=?, line_notes_json=NULL WHERE id=?",
-                (artifact.code, artifact.verification_level, artifact.approach, artifact.complexity, row["id"]),
+        rows = conn.execute(
+            "SELECT role, approach, complexity FROM reference_solutions"
+            " WHERE problem_id=? ORDER BY is_primary DESC, (lang='python') DESC, role", (pid,)
+        ).fetchall()
+    sources: Dict[str, Any] = {}
+    for row in rows:
+        if row["role"] not in sources:
+            sources[row["role"]] = row
+    if not sources:
+        sources["reference"] = {"approach": "", "complexity": ""}
+    roles = list(sources) if contest else ["reference"]
+    done: List[str] = []
+    chars = 0
+    for role in roles:
+        src = sources.get(role, {})
+        with _db() as conn:
+            existing = conn.execute(
+                "SELECT id, verified FROM reference_solutions WHERE problem_id=? AND lang=? AND role=?",
+                (pid, lang, role),
+            ).fetchone()
+        # 已有通过验证的解不重复生成；网页重跑时只增量补缺的那几份。
+        if existing and int(existing["verified"] or 0) == 1:
+            continue
+        hint = str(src["approach"] or "").strip()
+        if src["complexity"]:
+            hint += f"（{src['complexity']}）"
+        template = prompts.BRUTE if role == "brute" else prompts.REF_SOLUTION
+        try:
+            artifact = service._build_solution(
+                problem, spec, samples, lang=lang, role=role, template=template,
+                cases=cases, attempts=6 if role == "reference" else 3, approach_hint=hint,
             )
-        else:
-            conn.execute(
-                "INSERT INTO reference_solutions(problem_id, lang, role, code, verified, verification_level, approach, complexity, is_primary)"
-                " VALUES(?,?,?,?,1,?,?,?,0)",
-                (pid, lang, "reference", artifact.code, artifact.verification_level,
-                 artifact.approach, artifact.complexity),
+        except StageFailure:
+            from . import code_agent
+            artifact = code_agent.solve(
+                service, problem, spec, samples, lang=lang, max_steps=6, hint=hint,
             )
-    return {"ok": True, "lang": lang, "chars": len(artifact.code)}
+        if not artifact.approach:
+            artifact.approach = src["approach"] or "参考解"
+            artifact.complexity = src["complexity"] or artifact.complexity
+        # 生成时已经跑过样例，按实际结果决定是否 verified，不再按 role 写死 0。
+        verified = 1 if _samples_passed(artifact) else 0
+        level = "cross_verified" if verified else "reference_only"
+        with _db() as conn:
+            if existing:
+                conn.execute(
+                    "UPDATE reference_solutions SET code=?, verified=?, verification_level=?,"
+                    " approach=?, complexity=?, line_notes_json=NULL WHERE id=?",
+                    (artifact.code, verified, level,
+                     artifact.approach, artifact.complexity, existing["id"]),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO reference_solutions(problem_id, lang, role, code, verified,"
+                    " verification_level, approach, complexity, is_primary)"
+                    " VALUES(?,?,?,?,?,?,?,?,0)",
+                    (pid, lang, role, artifact.code, verified,
+                     level, artifact.approach, artifact.complexity),
+                )
+        done.append(role)
+        chars += len(artifact.code or "")
+    if not done and not sources:
+        return {"ok": False, "lang": lang, "reason": "没有可补的解法"}
+    return {"ok": True, "lang": lang, "roles": done, "chars": chars}
 
 
 def regenerate_public_analysis(service: Any, problem: Dict[str, Any], spec: Dict[str, Any]) -> bool:
@@ -279,6 +364,96 @@ def regenerate_public_analysis(service: Any, problem: Dict[str, Any], spec: Dict
     store = getattr(service, "store", None)
     refs = store.load_references(pid) if store is not None and hasattr(store, "load_references") else None
     return bool(explain(service, problem, spec, refs, strict=True))
+
+
+def complete_contest(db: Any, problem: Dict[str, Any], budget: int) -> Dict[str, Any]:
+    """参赛模式一站式收尾：补齐全部语言 → 补解析 → 一次性验收发布。
+
+    `prepare` 在参赛模式下只生成内容、不落 prepared/不盖版本号（`defer_publish`）；
+    这里等全语言与逐行解析都补齐后统一验收，产物齐全才一次性发布为 prepared +
+    当前版本号。这样前端只会看到「生成中… → 已就绪」，不会再出现
+    「先出一份只有 Python 的旧版、后台再慢慢补语言升级」的中间态。
+    """
+    from . import artifact_gate
+    from .prep_models import ARTIFACT_VERSION
+    from .prep_rules import available_langs
+    from .prep_service import PrepService
+    from .prep_store import PrepStore
+    from ..llm.client import LlmClient
+
+    pid = int(problem["id"])
+    spec_dict = json.loads(problem.get("spec_json") or "{}")
+    raw = str(problem.get("lang_available") or "")
+    langs = [x.strip() for x in raw.split(",") if x.strip()] or list(available_langs())
+
+    # 独立 service：与 prepare 分开记账，避免一次生成把单题预算耗穿。
+    post = PrepService(db=db, client=LlmClient(verbose=False), max_calls=int(budget), verbose=False)
+    post.preferred_lang = "python"
+    post.use_problem(pid)
+
+    # 先把存量里"样例其实能过、只是没记 verified"的解补验掉，
+    # 这样下面 add_language 会跳过它们，不重复烧 API。
+    try:
+        print(verify_pending_solutions(pid, spec_dict))
+    except Exception as exc:  # noqa: BLE001
+        print(f"补验存量解失败：{str(exc)[:120]}")
+
+    for lang in langs:
+        try:
+            print(add_language(post, problem, spec_dict, lang))
+        except Exception as exc:  # noqa: BLE001
+            print(f"补 {lang} 失败：{str(exc)[:120]}")
+
+    # 补语言后方法集合可能变了（新语言的备选解带来新 approach），
+    # 必须基于**全部**解法重出提示与逐行解析。注意 store.load_references 只返回
+    # 主链口径的一份解，这里直接读库构造完整 refs（含所有语言×角色×方法）。
+    from .prep_models import RefArtifact
+    with _db() as conn:
+        all_rows = [dict(r) for r in conn.execute(
+            "SELECT lang, role, code, verified, approach, complexity, is_primary,"
+            " verification_level, line_notes_json FROM reference_solutions WHERE problem_id=?",
+            (pid,),
+        ).fetchall()]
+    final_refs: Dict[str, Any] = {}
+    for row in all_rows:
+        art = RefArtifact(
+            lang=row["lang"], role=row["role"], code=row["code"] or "",
+            verified=int(row["verified"] or 0), approach=row["approach"] or "",
+            complexity=row["complexity"] or "", is_primary=int(row["is_primary"] or 0),
+            verification_level=row["verification_level"] or "",
+        )
+        if row.get("line_notes_json"):
+            art.line_notes = row["line_notes_json"]
+        final_refs[f"{row['lang']}/{row['role']}"] = art
+    from . import line_notes as _line_notes
+    from .hint_service import run_hints_stage
+    try:
+        run_hints_stage(post, problem, spec_dict, final_refs)
+    except Exception as exc:  # noqa: BLE001
+        _note(post, f"参赛模式重出提示失败：{str(exc)[:120]}")
+    try:
+        _line_notes.generate(post, problem, spec_dict, final_refs)
+    except Exception as exc:  # noqa: BLE001
+        _note(post, f"参赛模式重出逐行解析失败：{str(exc)[:120]}")
+    try:
+        print(enrich_problem(post, problem, spec_dict))
+    except Exception as exc:  # noqa: BLE001
+        print(f"补解析失败：{str(exc)[:120]}")
+
+    # 一次性验收：全语言/全解析齐全才发布；不合格留 failed 供重跑，绝不半发布。
+    # 不清空 artifact_version：历史完整产物仍可用，别因为它被打成「旧版」。
+    issues = artifact_gate.audit(PrepStore(db), pid, strict=True, profile="full")
+    if issues:
+        db.execute(
+            "UPDATE problems SET status='failed', failed_stage='artifacts' WHERE id=?",
+            (pid,),
+        )
+        return {"ok": False, "reason": "产物未达标：" + "；".join(issues[:5])}
+    db.execute(
+        "UPDATE problems SET status='prepared', failed_stage=NULL, artifact_version=? WHERE id=?",
+        (ARTIFACT_VERSION, pid),
+    )
+    return {"ok": True, "artifact_version": ARTIFACT_VERSION, "langs": langs}
 
 
 def judge_all(pid: int, spec: Dict[str, Any]) -> bool:
