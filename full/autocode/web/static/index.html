@@ -271,6 +271,7 @@
   .method-body{padding:12px 14px}
   .method-name{font-weight:700}
   .langtabs{display:flex;gap:6px;margin-bottom:12px}
+  .gen-lang-pick{font-size:12px;padding:6px 9px;max-width:170px}
   .langtab{padding:6px 12px;border-radius:8px;border:1px solid var(--border);font-size:12px;font-weight:600;color:var(--muted)}
   .langtab.active{background:var(--accent-soft);border-color:#c7d2fe;color:var(--accent)}
   .langtab:disabled{opacity:.4;cursor:not-allowed}
@@ -1140,6 +1141,13 @@ function methodChips(groups,current,target){
     <span>${esc(g.name||'未标注方法')}</span>${showCx&&g.complexity?`<span class="cx">${esc(g.complexity)}</span>`:''}</button>`).join('')}</div>
     <div class="hintline" style="margin:-6px 0 12px">方法名与复杂度为模型自述；本地只验证代码能否通过全部测试数据，并剔除「只是换壳」或「声称更优但循环嵌套没降」的解法。</div>`;
 }
+/* 补生成语言选择器：四种语言全列，不因「没代码就切不过去」而漏掉可生成的语言。
+   haveLangs 里的标注「已有」，其余标「未生成」；默认选当前语言。 */
+function genLangPicker(haveLangs,curLang){
+  const L=['python','cpp','c','java'];
+  const opts=L.map(l=>`<option value="${l}" ${l===curLang?'selected':''}>${LANG_LABEL[l]||l}${haveLangs.includes(l)?'（已有）':'（未生成）'}</option>`).join('');
+  return `<select class="gen-lang-pick" title="选择要生成代码的语言">${opts}</select>`;
+}
 function pickMethod(groups,name){
   return groups.find(g=>g.name===name)||groups[0]||null;
 }
@@ -1890,8 +1898,8 @@ function detailBody(p,groups,langs){
     const chipGroups=names.map(n=>({name:n,complexity:complexity[n]||'',solutions:[]}));
     const hintLangTabs=LANG_ORDER.map(l=>`<button class="langtab ${STATE.lang===l?'active':''}"
       data-lang="${l}" ${hintLangs.includes(l)?'':'disabled'}>${LANG_LABEL[l]}</button>`).join('');
-    const hasCode=verified.some(s=>s.lang===STATE.lang);
-    const langHint=`默认语言取「设置」里的常用语言；切换只影响 L4 参考代码，L1~L3 是语言无关的中文思路。${hasCode?'':'当前语言还没有参考解，可点右侧生成。'}`;
+    const hintHave=hintLangs;
+    const langHint=`默认语言取「设置」里的常用语言；切换只影响 L4 参考代码，L1~L3 是语言无关的中文思路。上方灰掉的语言表示还没代码，可在下方选它生成。`;
     return `<div class="sec"><h4>提示（逐级解锁）</h4>
       <div class="hintline" style="margin:-4px 0 12px">先选解法与参考代码语言，再往下逐级解锁；L1 只指方向，L4 给出所选语言的参考代码。</div>
       ${methodChips(chipGroups,current,'hint')}
@@ -1899,7 +1907,8 @@ function detailBody(p,groups,langs){
       <div class="langtabs">${hintLangTabs}</div>
       <div class="row-inline" style="margin:6px 0 10px;flex-wrap:wrap;gap:8px">
         <span class="hintline" style="flex:1;min-width:180px">${esc(langHint)}</span>
-        <button class="btn i-btn gen-lang-btn" data-gen-lang="${STATE.lang}" ${hasCode?'disabled title="当前语言已有参考解"':''}>生成该语言代码</button>
+        ${genLangPicker(hintHave,STATE.lang)}
+        <button class="btn i-btn gen-lang-btn">生成所选语言代码</button>
       </div>
       <div class="method"><div class="method-head"><span class="method-name">${esc(approachName(current)||'基础解法')}</span>
         ${complexity[current]?`<span class="pill">${esc(complexity[current])}</span>`:''}
@@ -1921,14 +1930,14 @@ function detailBody(p,groups,langs){
     const sol=g.solutions.find(s=>s.lang===curLang)||g.solutions[0];
     const langTabs=LANG_ORDER.map(l=>`<button class="langtab ${curLang===l?'active':''}"
       data-lang="${l}" ${available.includes(l)?'':'disabled'}>${LANG_LABEL[l]}${noted.includes(l)?'':' *'}</button>`).join('');
-    const codeHasCode=available.includes(curLang);
-    const codeLangHint=`默认语言取「设置」里的常用语言；带 * 的语言只有代码、尚无逐行讲解。${codeHasCode?'':'当前语言还没有参考解，可点右侧生成。'}`;
+    const codeLangHint=`默认语言取「设置」里的常用语言；带 * 的语言只有代码、尚无逐行讲解。灰掉的语言表示还没代码，可在下方选它生成。`;
     return `<div class="sec"><h4>代码解析（选择解法与语言）</h4>
       ${methodChips(groups,g.name,'code')}
       <div class="langtabs">${langTabs}</div>
       <div class="row-inline" style="margin:6px 0 10px;flex-wrap:wrap;gap:8px">
         <span class="hintline" style="flex:1;min-width:180px">${esc(codeLangHint)}</span>
-        <button class="btn i-btn gen-lang-btn" data-gen-lang="${curLang}" ${codeHasCode?'disabled title="当前语言已有参考解"':''}>生成该语言代码</button>
+        ${genLangPicker(available,curLang)}
+        <button class="btn i-btn gen-lang-btn">生成所选语言代码</button>
       </div>
       <div class="method"><div class="method-head"><span class="method-name">${esc(g.name)}</span>
         <span class="pill">${esc(LANG_LABEL[sol.lang]||sol.lang)}</span>
@@ -2166,13 +2175,15 @@ function qualityFlagsHtml(a){
 function bindDetail(p){
   $$('#detail-body [data-lang]').forEach(b=>b.addEventListener('click',()=>{STATE.lang=b.dataset.lang;renderDetail(p);}));
   $$('#detail-body [data-copy]').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(b.dataset.copy);toast('代码已复制');}catch(e){toast('复制失败');}}));
-  $$('#detail-body [data-gen-lang]').forEach(b=>b.addEventListener('click',async()=>{
-    const lang=b.dataset.genLang; const old=b.textContent;
+  $$('#detail-body .gen-lang-btn').forEach(b=>b.addEventListener('click',async()=>{
+    const row=b.closest('.row-inline'); const sel=row&&row.querySelector('.gen-lang-pick');
+    const lang=sel?sel.value:STATE.lang; const old=b.textContent;
     b.disabled=true; b.textContent='生成中…';
     try{
       const r=await postJSON(`/api/problems/${p.id}/add-lang`,{lang});
       if(r.error) throw new Error(r.error);
       toast(`${LANG_LABEL[lang]||lang} 参考解已生成，正在刷新…`);
+      STATE.lang=lang;   // 生成完直接切到这门语言，省得再手动点（此时它已不再灰掉）
       const fresh=await api(`/api/problems/${p.id}`); STATE.problem=fresh; renderDetail(fresh);
     }catch(e){ b.disabled=false; b.textContent=old; toast('生成失败：'+cleanErr(e.message)); }
   }));
