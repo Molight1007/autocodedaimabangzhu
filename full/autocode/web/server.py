@@ -32,6 +32,14 @@ from . import api, auth
 
 STATIC = Path(__file__).resolve().parent / "static"
 
+
+def contest_mode() -> bool:
+    """参赛版开关：设 AUTOCODE_CONTEST_MODE=1 即为免登录、只读模型设置的参赛模式。"""
+    return str(os.environ.get("AUTOCODE_CONTEST_MODE") or "").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+
+
 # ── 安全策略常量（测试直接引用，改这里就是改策略）─────────────────────────
 # 本机默认只认回环；serve(host=...) 绑非回环地址时会把该地址追加进来（公网部署用）。
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", "::1"]
@@ -209,9 +217,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if path in ("/", "/index.html"):
-                return self._send(
-                    200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8"
-                )
+                body = (STATIC / "index.html").read_bytes()
+                if contest_mode():
+                    # 前端据此隐藏设置入口、去掉「默认语言取设置」的提示文案。
+                    body = body.replace(
+                        b"</head>",
+                        b"<style>#settings{display:none!important}</style>"
+                        b"<script>window.AC_CONTEST=true;</script></head>", 1,
+                    )
+                return self._send(200, body, "text/html; charset=utf-8")
             if path == "/api/overview":
                 query = parse_qs(urlparse(self.path).query)
                 raw_bank = (query.get("bank") or [""])[0]
@@ -301,6 +315,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "未登录", "need_login": True}, 401)
         if path == PDF_UPLOAD_ROUTE:
             return self._handle_pdf_upload()
+        if contest_mode() and path in ("/api/settings", "/api/settings/test"):
+            # 参赛版复用管理员的 API Key，禁止访客改配置（也不该有输入 Key 的入口）。
+            return self._json({"error": "参赛版不允许修改模型设置"}, 403)
         payload = self._read_payload()
         if payload is None:
             return

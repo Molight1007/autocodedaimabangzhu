@@ -700,6 +700,8 @@ const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => Number(n||0).toLocaleString('zh-CN');
 const ROUTE = new URLSearchParams(location.search);
+/* 参赛版由服务端注入 window.AC_CONTEST：免登录、隐藏设置入口、不显示「默认语言取设置」文案 */
+const CONTEST = !!window.AC_CONTEST;
 const STATE = { problems:[], filter:'all', tier:'', tag:'', q:'', problem:null, tab:'statement', lang:'', revealed:0, studentCode:{}, runResult:null, diagnosis:null, adversarial:null, customInput:'', scope:'samples', model:'deepseek-flash', answerUnlocked:false, hintApproach:'', hintPid:null, hintCode:false,
   answerMethod:'', analysisMethod:'', codeMethod:'', hintUnlocked:{},
   ta:{pid:0, messages:[], loaded:false, sending:false},
@@ -1899,7 +1901,7 @@ function detailBody(p,groups,langs){
     const hintLangTabs=LANG_ORDER.map(l=>`<button class="langtab ${STATE.lang===l?'active':''}"
       data-lang="${l}" ${hintLangs.includes(l)?'':'disabled'}>${LANG_LABEL[l]}</button>`).join('');
     const hintHave=hintLangs;
-    const langHint=`默认语言取「设置」里的常用语言；切换只影响 L4 参考代码，L1~L3 是语言无关的中文思路。上方灰掉的语言表示还没代码，可在下方选它生成。`;
+    const langHint=`${CONTEST?'':'默认语言取「设置」里的常用语言；'}切换只影响 L4 参考代码，L1~L3 是语言无关的中文思路。上方灰掉的语言表示还没代码，可在下方选它生成。`;
     return `<div class="sec"><h4>提示（逐级解锁）</h4>
       <div class="hintline" style="margin:-4px 0 12px">先选解法与参考代码语言，再往下逐级解锁；L1 只指方向，L4 给出所选语言的参考代码。</div>
       ${methodChips(chipGroups,current,'hint')}
@@ -1930,7 +1932,7 @@ function detailBody(p,groups,langs){
     const sol=g.solutions.find(s=>s.lang===curLang)||g.solutions[0];
     const langTabs=LANG_ORDER.map(l=>`<button class="langtab ${curLang===l?'active':''}"
       data-lang="${l}" ${available.includes(l)?'':'disabled'}>${LANG_LABEL[l]}${noted.includes(l)?'':' *'}</button>`).join('');
-    const codeLangHint=`默认语言取「设置」里的常用语言；带 * 的语言只有代码、尚无逐行讲解。灰掉的语言表示还没代码，可在下方选它生成。`;
+    const codeLangHint=`${CONTEST?'':'默认语言取「设置」里的常用语言；'}带 * 的语言只有代码、尚无逐行讲解。灰掉的语言表示还没代码，可在下方选它生成。`;
     return `<div class="sec"><h4>代码解析（选择解法与语言）</h4>
       ${methodChips(groups,g.name,'code')}
       <div class="langtabs">${langTabs}</div>
@@ -2545,6 +2547,7 @@ function bind(){
     applyZoom();
   }
   $$('#view-workbench input[data-lang]').forEach(x=>x.addEventListener('change',()=>{STATE.langChoiceTouched=true;}));
+  if(CONTEST){ const setBtn=$('#settings'); if(setBtn) setBtn.style.display='none'; }
   $('#settings').onclick=openSettings; $('#s-cancel').onclick=closeSettings; $('#s-save').onclick=saveSettings; $('#s-test').onclick=testSettings;
   $('#s-eye').onclick=()=>{const i=$('#s-key');i.type=i.type==='password'?'text':'password';$('#s-eye').textContent=i.type==='password'?'显示':'隐藏';};
   $('#s-model').onchange=e=>{const c=$('#s-model-custom');c.hidden=e.target.value!=='__custom__';if(!c.hidden)c.focus();};
