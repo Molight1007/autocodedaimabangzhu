@@ -75,6 +75,9 @@ def verify_from_cross(
     """把对拍结论回写每份产物的 verified（样例全过 && 对拍一致 才置 1）。"""
     result = service._cross_result
     outputs = service._cross_outputs
+    # baseline_key 定义在 run_cross 里；这里必须从 service 重取，否则 NameError
+    # 会让对拍结论回写失败，教学材料（多解法/对拍）被误标为未补齐。
+    baseline_key = str(getattr(service, "_primary_key", "") or "python/reference")
     for key, artifact in refs.items():
         artifact.cross_ok = False
         record = dict(artifact.verify_record)
