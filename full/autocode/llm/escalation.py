@@ -1,11 +1,7 @@
-"""兜底升级模型：主模型写不出解时换更强的 pro 重写。
+"""兜底升级模型：主模型写不出解时换更强的模型重写。
 
-单独成文件的原因：`llm/client.py` 受 R4 行数门禁约束（≤800 行），而这段策略
-与 HTTP 调用无关，放在一起会把 client 顶过门禁。
-
-默认主模型是 `deepseek-flash`（便宜快），只有「已经失败」的调用才按次覆盖成
-`deepseek-v4-pro`；日常调用与计费口径不变。设环境变量
-`DEEPSEEK_ESCALATION_MODEL=""` 可整体关掉升级。
+默认升级关闭：`ESCALATION_MODEL` 与主模型同名（天翼云网关当前只开通了这一个模型）。
+设环境变量 `DEEPSEEK_ESCALATION_MODEL=<模型名>` 可重新开启升级。
 """
 
 from __future__ import annotations
@@ -13,8 +9,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-DEFAULT_MODEL = "deepseek-flash"
-ESCALATION_MODEL = "deepseek-v4-pro"
+DEFAULT_MODEL = "deepseek-v4.1-flash-1214"
+ESCALATION_MODEL = "deepseek-v4.1-flash-1214"
 _ENV_ESCALATION = "DEEPSEEK_ESCALATION_MODEL"
 
 

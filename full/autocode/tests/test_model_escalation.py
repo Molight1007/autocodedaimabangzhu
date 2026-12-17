@@ -10,11 +10,14 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from typing import Any, Dict, List
+from unittest.mock import patch
 
 from autocode.app.prep_service import PrepService
 from autocode.llm.client import ChatResult, ChatUsage
+from autocode.llm.escalation import escalation_model
 
 from autocode.tests.test_prep_service import PipelineTestCase
 
@@ -60,6 +63,22 @@ class RecordModelClient:
 
 
 class TestModelEscalation(PipelineTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # 默认网关只开通一个模型，升级关闭；这里用环境变量显式开启以测「换模型」机制。
+        self._escalation_env = patch.dict(os.environ, {"DEEPSEEK_ESCALATION_MODEL": "deepseek-v4-pro"})
+        self._escalation_env.start()
+
+    def tearDown(self) -> None:
+        self._escalation_env.stop()
+        super().tearDown()
+
+    def test_default_escalation_is_off(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DEEPSEEK_ESCALATION_MODEL", None)
+            self.assertEqual(escalation_model("deepseek-v4.1-flash-1214"), "")
+            self.assertEqual(escalation_model(""), "")
+
     def build_service(self, client: Any) -> PrepService:
         service = PrepService(db=self.db, client=client, cross_cases=1, exhaustive_cases=1,
                               stress_cases=1, boundary_cases=1)

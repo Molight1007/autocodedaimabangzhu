@@ -38,13 +38,13 @@ from .api_repair import repair_detail
 from .api_import import (
     import_problem, import_batch, split_batch_text, start_generate_batch,
 )
-from ..llm.client import DEFAULT_MODEL, LlmConfigError, load_config
+from ..llm.client import DEFAULT_BASE_URL, DEFAULT_MODEL, LlmConfigError, load_config
 from ..llm.settings import effective as saved_settings
 from ..llm.settings import update_fields
 from ..store.db import get_db
 
 # ── 常量 ────────────────────────────────────────────────────────────────────
-#: 设置界面的可选模型。当前官方只推荐 deepseek-flash；其它型号可在设置里手填。
+#: 设置界面的可选模型。当前网关只开通了默认模型；其它型号可在设置里手填。
 MODELS = [DEFAULT_MODEL]
 LAYER_ORDER = {"sample": 0, "edge": 1, "tiny": 2, "small": 3, "mid": 4, "stress": 5}
 USER_LAYER = "user"
@@ -487,7 +487,7 @@ def settings_view() -> Dict[str, Any]:
         }
     return {
         "base_url": saved.get("base_url")
-        or os.environ.get("DEEPSEEK_API_BASE", "https://api.deepseek.com/v1"),
+        or os.environ.get("DEEPSEEK_API_BASE", DEFAULT_BASE_URL),
         "model": saved.get("model") or os.environ.get("DEEPSEEK_MODEL", DEFAULT_MODEL),
         "key_set": False,
         "key_masked": "",

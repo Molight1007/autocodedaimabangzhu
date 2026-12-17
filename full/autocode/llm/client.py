@@ -1,7 +1,7 @@
 """DeepSeek 客户端（urllib 直连，零额外依赖）。
 
 凭据：`DEEPSEEK_API_KEY` 优先，401 时回退 `File/key.txt`；日志只出现 `****后4位`。
-配置：`DEEPSEEK_API_BASE`（默认官方）、`DEEPSEEK_MODEL`（默认见 escalation.py）。
+配置：`DEEPSEEK_API_BASE`（默认天翼云网关）、`DEEPSEEK_MODEL`（默认见 escalation.py）。
 坑：推理模型给太小的 max_tokens 会被 reasoning 吃光（下限 4096，空 content 关
 thinking 重试）；JSON 模式 400 不支持时退回围栏提取。429/5xx/网络错误退避重试，
 4xx 不重试（401 允许换 key 一次）。
@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from .keys import project_key_file, read_key_file
 from .messages import has_image_blocks, strip_image_blocks
 
-DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
+DEFAULT_BASE_URL = "https://ai.ctaigw.cn/v1"
 DEFAULT_TIMEOUT_S = 180
 DEFAULT_MAX_RETRIES = 3
 BACKOFF_BASE_S = 1.0

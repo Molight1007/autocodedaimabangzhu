@@ -49,7 +49,7 @@ class TestSettings(unittest.TestCase):
         with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-env"}, clear=False):
             os.environ.pop("DEEPSEEK_MODEL", None)
             cfg = load_config()
-        self.assertEqual(cfg.model, "deepseek-flash")
+        self.assertEqual(cfg.model, "deepseek-v4.1-flash-1214")
 
     def test_preferred_lang_roundtrip_and_validation(self) -> None:
         self.assertEqual(settings.effective()["preferred_lang"], "python")
